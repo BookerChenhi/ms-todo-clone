@@ -20,6 +20,12 @@ class TodoLocalDatabase extends Dexie {
       tasks: 'id, listId, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
       meta: 'key',
     });
+    this.version(2).stores({
+      listGroups: 'id, sortOrder, updatedAt',
+      taskLists: 'id, groupId, sortOrder, updatedAt',
+      tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
+      meta: 'key',
+    });
   }
 }
 
