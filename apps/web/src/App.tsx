@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogBody,
@@ -19,6 +20,8 @@ import {
   ChevronDown16Regular,
   ChevronRight16Regular,
   CloudCheckmark16Regular,
+  CloudSync20Regular,
+  Copy16Regular,
   Delete20Regular,
   Dismiss20Regular,
   Home20Regular,
@@ -26,6 +29,7 @@ import {
   Note16Regular,
   Search16Regular,
   Settings20Regular,
+  SignOut20Regular,
   Star20Filled,
   Star20Regular,
   TextBulletListLtr20Regular,
@@ -33,8 +37,25 @@ import {
 } from '@fluentui/react-icons';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { getLocalTodayIsoDate, type SmartListKey, type Task, type TaskList } from '@todo/shared';
-import { DEFAULT_TASKS_LIST_ID, ensureSeedData, localDb } from './db/localDb';
-import { loadSyncConfig, runDeltaSync, saveSyncConfig } from './sync/client';
+import {
+  clearStoredSession,
+  fetchCurrentUser,
+  getApiBaseUrl,
+  getAutoIcloudOnOpen,
+  getLastIcloudTriggerMs,
+  getScriptableName,
+  loadStoredSession,
+  logoutSession,
+  markIcloudTriggeredNow,
+  rotateBridgeToken,
+  setApiBaseUrl,
+  setAutoIcloudOnOpen,
+  setScriptableName,
+  type StoredSession,
+} from './auth/authClient';
+import { AuthScreen } from './components/AuthScreen';
+import { ensureUserDefaultList, getUserDb } from './db/localDb';
+import { AuthExpiredError, runDeltaSync } from './sync/client';
 
 type ActiveView =
   | { kind: 'smart'; key: SmartListKey }
@@ -47,6 +68,11 @@ const VIEW_THEMES: Record<SmartListKey, { title: string; bg: string }> = {
   tasks: { title: '任务', bg: '#3E5FA8' },
 };
 
+const AUTO_SYNC_POLL_MS = 60_000;
+const FOCUS_SYNC_THROTTLE_MS = 5_000;
+const EDIT_SYNC_DEBOUNCE_MS = 1_200;
+const ICLOUD_AUTO_TRIGGER_COOLDOWN_MS = 5 * 60_000;
+
 function formatChineseDate(date: Date): string {
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'long',
@@ -55,8 +81,83 @@ function formatChineseDate(date: Date): string {
   }).format(date);
 }
 
+function formatSyncTime(iso: string | null): string {
+  if (!iso) return '尚未同步';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '已同步';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `已同步 ${hh}:${mm}:${ss}`;
+}
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPad|iPhone|iPod/.test(navigator.userAgent);
+}
+
+function buildScriptableTriggerUrl(scriptName: string): string {
+  const returnUrl = new URL(window.location.href);
+  returnUrl.searchParams.set('icloud_synced', '1');
+  return `scriptable:///run/${encodeURIComponent(scriptName)}?returnUrl=${encodeURIComponent(
+    returnUrl.toString(),
+  )}`;
+}
+
 export function App() {
+  const [session, setSession] = useState<StoredSession | null>(() => loadStoredSession());
+
+  // Validate stored session in background so revoked tokens sign out cleanly
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    void fetchCurrentUser(session.token)
+      .then((freshUser) => {
+        if (!active) return;
+        if (!freshUser) {
+          setSession(null);
+        } else {
+          setSession((prev) => (prev ? { ...prev, user: freshUser } : null));
+        }
+      })
+      .catch(() => {
+        // Offline: keep cached local session working offline-first
+      });
+    return () => {
+      active = false;
+    };
+  }, [session?.token]);
+
+  if (!session) {
+    return <AuthScreen onAuthenticated={(next) => setSession(next)} />;
+  }
+
+  return (
+    <TodoWorkspace
+      key={session.user.id}
+      session={session}
+      onUpdateBridgeToken={(bridgeToken) =>
+        setSession((prev) =>
+          prev ? { ...prev, user: { ...prev.user, bridgeToken } } : null,
+        )
+      }
+      onSignedOut={() => {
+        clearStoredSession();
+        setSession(null);
+      }}
+    />
+  );
+}
+
+interface TodoWorkspaceProps {
+  session: StoredSession;
+  onUpdateBridgeToken: (token: string) => void;
+  onSignedOut: () => void;
+}
+
+function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorkspaceProps) {
   const today = getLocalTodayIsoDate();
+  const db = useMemo(() => getUserDb(session.user.id), [session.user.id]);
 
   const [activeView, setActiveView] = useState<ActiveView>({ kind: 'smart', key: 'my-day' });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -68,29 +169,154 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
-  const [apiBaseUrl, setApiBaseUrl] = useState('');
-  const [syncToken, setSyncToken] = useState('');
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [apiBaseInput, setApiBaseInput] = useState(() => getApiBaseUrl());
+  const [scriptableNameInput, setScriptableNameInput] = useState(() => getScriptableName());
+  const [autoIcloudEnabled, setAutoIcloudEnabled] = useState(() => getAutoIcloudOnOpen());
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
 
+  const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'error'>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
+
+  const syncInFlightRef = useRef(false);
+  const syncPendingRef = useRef(false);
+  const lastSyncCompletedMsRef = useRef(0);
+  const editDebounceRef = useRef<number | null>(null);
+
+  const performSync = useCallback(
+    async (options?: { silent?: boolean; force?: boolean }) => {
+      if (syncInFlightRef.current) {
+        syncPendingRef.current = true;
+        return;
+      }
+      if (
+        !options?.force &&
+        Date.now() - lastSyncCompletedMsRef.current < FOCUS_SYNC_THROTTLE_MS
+      ) {
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setSyncState('syncing');
+      if (!options?.silent) {
+        setSyncBanner(null);
+      }
+
+      try {
+        const result = await runDeltaSync(db, session.token);
+        setLastSyncedAt(result.serverTime);
+        setSyncState('idle');
+        lastSyncCompletedMsRef.current = Date.now();
+        if (!options?.silent) {
+          setSyncBanner(`同步完成（已合并 ${result.updatedCount} 条记录）`);
+          window.setTimeout(() => setSyncBanner(null), 2800);
+        }
+      } catch (err) {
+        if (err instanceof AuthExpiredError) {
+          onSignedOut();
+          return;
+        }
+        setSyncState('error');
+        if (!options?.silent) {
+          setSyncBanner(err instanceof Error ? err.message : '同步失败，将在网络恢复后自动重试');
+        }
+      } finally {
+        syncInFlightRef.current = false;
+        if (syncPendingRef.current) {
+          syncPendingRef.current = false;
+          void performSync({ silent: true, force: true });
+        }
+      }
+    },
+    [db, session.token, onSignedOut],
+  );
+
+  const scheduleAutoPush = useCallback(() => {
+    if (editDebounceRef.current !== null) {
+      window.clearTimeout(editDebounceRef.current);
+    }
+    editDebounceRef.current = window.setTimeout(() => {
+      editDebounceRef.current = null;
+      void performSync({ silent: true, force: true });
+    }, EDIT_SYNC_DEBOUNCE_MS);
+  }, [performSync]);
+
+  // 1. Ensure default list + auto-sync immediately on open
   useEffect(() => {
-    void ensureSeedData();
-    void loadSyncConfig().then((cfg) => {
-      setApiBaseUrl(cfg.apiBaseUrl);
-      setSyncToken(cfg.syncToken);
+    void ensureUserDefaultList(db, session.user.id).then(() => {
+      void performSync({ silent: true, force: true });
     });
-  }, []);
+  }, [db, session.user.id, performSync]);
+
+  // 2. Auto-sync on tab visible, window focus, network online, and 60s background interval
+  useEffect(() => {
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void performSync({ silent: true });
+      }
+    };
+    const onOnline = () => {
+      void performSync({ silent: true, force: true });
+    };
+
+    document.addEventListener('visibilitychange', onVisibleOrFocus);
+    window.addEventListener('focus', onVisibleOrFocus);
+    window.addEventListener('online', onOnline);
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void performSync({ silent: true });
+      }
+    }, AUTO_SYNC_POLL_MS);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibleOrFocus);
+      window.removeEventListener('focus', onVisibleOrFocus);
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(timer);
+      if (editDebounceRef.current !== null) {
+        window.clearTimeout(editDebounceRef.current);
+      }
+    };
+  }, [performSync]);
+
+  // 3. Optional iOS Scriptable auto-trigger on open (with 5-min cooldown + return flag to avoid loops)
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('icloud_synced') === '1') {
+      markIcloudTriggeredNow();
+      url.searchParams.delete('icloud_synced');
+      window.history.replaceState({}, '', url.toString());
+      void performSync({ silent: false, force: true });
+      return;
+    }
+
+    if (
+      isIosDevice() &&
+      getAutoIcloudOnOpen() &&
+      Date.now() - getLastIcloudTriggerMs() > ICLOUD_AUTO_TRIGGER_COOLDOWN_MS
+    ) {
+      markIcloudTriggeredNow();
+      window.location.href = buildScriptableTriggerUrl(getScriptableName());
+    }
+  }, [performSync]);
 
   const lists = useLiveQuery(
-    () => localDb.taskLists.orderBy('sortOrder').filter((l) => l.deletedAt === null).toArray(),
-    [],
+    () => db.taskLists.orderBy('sortOrder').filter((l) => l.deletedAt === null).toArray(),
+    [db],
     [] as TaskList[],
   );
 
   const allTasks = useLiveQuery(
-    () => localDb.tasks.orderBy('sortOrder').filter((t) => t.deletedAt === null).toArray(),
-    [],
+    () => db.tasks.orderBy('sortOrder').filter((t) => t.deletedAt === null).toArray(),
+    [db],
     [] as Task[],
+  );
+
+  const defaultListId = useMemo(
+    () => lists.find((l) => l.isSystemDefault)?.id ?? `list-tasks-${session.user.id}`,
+    [lists, session.user.id],
   );
 
   const customLists = useMemo(() => lists.filter((l) => !l.isSystemDefault), [lists]);
@@ -169,8 +395,7 @@ export function App() {
     if (!title) return;
 
     const now = new Date().toISOString();
-    const targetListId =
-      activeView.kind === 'list' ? activeView.listId : DEFAULT_TASKS_LIST_ID;
+    const targetListId = activeView.kind === 'list' ? activeView.listId : defaultListId;
 
     const task: Task = {
       id: `task-${crypto.randomUUID()}`,
@@ -193,8 +418,9 @@ export function App() {
       deletedAt: null,
     };
 
-    await localDb.tasks.put(task);
+    await db.tasks.put(task);
     setNewTaskTitle('');
+    scheduleAutoPush();
   }
 
   async function handleAddList(e: FormEvent) {
@@ -203,7 +429,7 @@ export function App() {
     if (!title) return;
     const now = new Date().toISOString();
     const id = `list-${crypto.randomUUID()}`;
-    await localDb.taskLists.put({
+    await db.taskLists.put({
       id,
       title,
       icon: 'list',
@@ -219,14 +445,16 @@ export function App() {
     setNewListTitle('');
     setActiveView({ kind: 'list', listId: id });
     setSidebarOpen(false);
+    scheduleAutoPush();
   }
 
   async function updateTask(task: Task, patch: Partial<Task>) {
-    await localDb.tasks.put({
+    await db.tasks.put({
       ...task,
       ...patch,
       updatedAt: new Date().toISOString(),
     });
+    scheduleAutoPush();
   }
 
   async function handleToggleComplete(task: Task) {
@@ -278,23 +506,42 @@ export function App() {
     });
   }
 
-  async function handleSyncNow() {
-    setIsSyncing(true);
-    setSyncMessage(null);
+  function handleSaveSyncSettings() {
+    setApiBaseUrl(apiBaseInput);
+    setScriptableName(scriptableNameInput);
+    setAutoIcloudOnOpen(autoIcloudEnabled);
+    setSyncDialogOpen(false);
+    void performSync({ silent: false, force: true });
+  }
+
+  function handleTriggerIcloudSync() {
+    markIcloudTriggeredNow();
+    window.location.href = buildScriptableTriggerUrl(getScriptableName());
+  }
+
+  async function handleCopyBridgeToken() {
     try {
-      const result = await runDeltaSync();
-      setSyncMessage(`同步完成（更新 ${result.updatedCount} 条记录）`);
-    } catch (err) {
-      setSyncMessage(err instanceof Error ? err.message : '同步失败，请检查 Worker 地址与令牌');
-    } finally {
-      setIsSyncing(false);
+      await navigator.clipboard.writeText(session.user.bridgeToken);
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      setSyncBanner('复制失败，请长按手动复制令牌');
     }
   }
 
-  async function handleSaveSyncSettings() {
-    await saveSyncConfig(apiBaseUrl, syncToken);
-    setSyncDialogOpen(false);
-    setSyncMessage('同步配置已保存');
+  async function handleRotateBridgeToken() {
+    setRotatingToken(true);
+    try {
+      const nextToken = await rotateBridgeToken(session.token);
+      onUpdateBridgeToken(nextToken);
+    } finally {
+      setRotatingToken(false);
+    }
+  }
+
+  async function handleLogout() {
+    await logoutSession(session.token);
+    onSignedOut();
   }
 
   function selectView(view: ActiveView) {
@@ -332,11 +579,12 @@ export function App() {
             {activeView.kind === 'smart' && (
               <span className="task-meta-item">{listTitleById.get(task.listId) ?? '任务'}</span>
             )}
-            {task.myDayDate === today && !(activeView.kind === 'smart' && activeView.key === 'my-day') && (
-              <span className="task-meta-item">
-                <WeatherSunny20Regular fontSize={14} /> 我的一天
-              </span>
-            )}
+            {task.myDayDate === today &&
+              !(activeView.kind === 'smart' && activeView.key === 'my-day') && (
+                <span className="task-meta-item">
+                  <WeatherSunny20Regular fontSize={14} /> 我的一天
+                </span>
+              )}
             {activeSteps.length > 0 && (
               <span className="task-meta-item">
                 步骤 {doneSteps}/{activeSteps.length}
@@ -375,6 +623,10 @@ export function App() {
     );
   }
 
+  const avatarInitial = (session.user.displayName || session.user.username || 'U')
+    .slice(0, 1)
+    .toUpperCase();
+
   return (
     <div className={`todo-shell ${selectedTask ? 'has-detail' : ''}`}>
       <div
@@ -385,18 +637,29 @@ export function App() {
       {/* Left Navigation Sidebar */}
       <aside className={`todo-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="任务列表导航">
         <div className="sidebar-brand">
-          <div className="sidebar-brand-title">
-            <img src="/icon.svg" alt="" width={22} height={22} />
-            <span>To Do</span>
+          <div className="user-profile-row">
+            <span className="user-avatar">{avatarInitial}</span>
+            <div className="user-meta">
+              <span className="user-display-name">{session.user.displayName}</span>
+              <span className="sync-dot-label">
+                <span className={`sync-dot ${syncState}`} />
+                {syncState === 'syncing'
+                  ? '正在自动同步...'
+                  : syncState === 'error'
+                    ? '离线 / 待重试'
+                    : formatSyncTime(lastSyncedAt)}
+              </span>
+            </div>
           </div>
-          <Tooltip content="立即同步到 Cloudflare Workers" relationship="label">
+
+          <Tooltip content="立即与服务器同步" relationship="label">
             <Button
               id="btn-sync-now"
               appearance="subtle"
               size="small"
               icon={<ArrowSync20Regular />}
-              disabled={isSyncing}
-              onClick={() => void handleSyncNow()}
+              disabled={syncState === 'syncing'}
+              onClick={() => void performSync({ silent: false, force: true })}
             />
           </Tooltip>
         </div>
@@ -500,9 +763,17 @@ export function App() {
             icon={<Settings20Regular />}
             onClick={() => setSyncDialogOpen(true)}
           >
-            同步设置
+            账号与 iCloud
           </Button>
-          <span style={{ fontSize: 11, color: '#605e5c' }}>离线优先</span>
+          <Tooltip content="退出登录" relationship="label">
+            <Button
+              id="btn-logout"
+              appearance="subtle"
+              size="small"
+              icon={<SignOut20Regular />}
+              onClick={() => void handleLogout()}
+            />
+          </Tooltip>
         </div>
       </aside>
 
@@ -524,9 +795,24 @@ export function App() {
               )}
             </div>
           </div>
+
+          {isIosDevice() && (
+            <Tooltip content="唤起 Scriptable 同步 iCloud 提醒事项" relationship="label">
+              <Button
+                id="btn-trigger-icloud"
+                appearance="subtle"
+                size="small"
+                icon={<CloudSync20Regular color="#FFFFFF" />}
+                style={{ color: '#FFFFFF', background: 'rgba(255,255,255,0.18)' }}
+                onClick={handleTriggerIcloudSync}
+              >
+                同步 iCloud
+              </Button>
+            </Tooltip>
+          )}
         </header>
 
-        {syncMessage && <div className="sync-status-banner">{syncMessage}</div>}
+        {syncBanner && <div className="sync-status-banner">{syncBanner}</div>}
 
         <section className="todo-task-scroll" aria-label="任务列表">
           {activeTasks.map(renderTaskRow)}
@@ -554,7 +840,7 @@ export function App() {
               id="input-add-task"
               className="add-task-input"
               type="text"
-              placeholder="添加任务，按回车保存"
+              placeholder="添加任务，按回车保存（自动云同步）"
               value={newTaskTitle}
               onChange={(e) => setNewTaskTitle(e.target.value)}
             />
@@ -643,7 +929,11 @@ export function App() {
             </div>
 
             <div className="detail-card">
-              <Label htmlFor="input-due-date" size="small" style={{ display: 'block', marginBottom: 6 }}>
+              <Label
+                htmlFor="input-due-date"
+                size="small"
+                style={{ display: 'block', marginBottom: 6 }}
+              >
                 截止日期
               </Label>
               <input
@@ -683,7 +973,7 @@ export function App() {
               onClick={() => setSelectedTaskId(null)}
             />
             <span>
-              {selectedTask.appleReminderId ? '已绑定 iCloud 提醒事项' : '仅本地 / Workers 同步'}
+              {selectedTask.appleReminderId ? '已绑定 iCloud 提醒事项' : '已启用自动云同步'}
             </span>
             <Button
               id="btn-delete-task"
@@ -696,30 +986,82 @@ export function App() {
         </aside>
       )}
 
-      {/* Sync Settings Dialog */}
+      {/* Account & iCloud Sync Dialog */}
       <Dialog open={syncDialogOpen} onOpenChange={(_, data) => setSyncDialogOpen(data.open)}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>Cloudflare Workers 同步设置</DialogTitle>
-            <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <DialogTitle>账号与 iCloud 同步设置</DialogTitle>
+            <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
-                <Label htmlFor="input-worker-url">Worker API 地址（同源部署可留空）</Label>
+                <Label size="small">当前账号</Label>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                  {session.user.displayName}（@{session.user.username}）
+                </div>
+              </div>
+
+              <div>
+                <Label size="small">我的专属 iOS Scriptable 同步令牌（每人独立隔离）</Label>
+                <div className="bridge-token-box">
+                  <code id="text-bridge-token" className="bridge-token-code">
+                    {session.user.bridgeToken}
+                  </code>
+                  <Button
+                    id="btn-copy-bridge-token"
+                    size="small"
+                    icon={<Copy16Regular />}
+                    onClick={() => void handleCopyBridgeToken()}
+                  >
+                    {copiedToken ? '已复制' : '复制'}
+                  </Button>
+                </div>
+                <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    disabled={rotatingToken}
+                    onClick={() => void handleRotateBridgeToken()}
+                  >
+                    重置令牌
+                  </Button>
+                  <Button
+                    size="small"
+                    appearance="secondary"
+                    icon={<CloudSync20Regular />}
+                    onClick={handleTriggerIcloudSync}
+                  >
+                    立即唤起 iOS Scriptable 同步
+                  </Button>
+                </div>
+              </div>
+
+              <div>
+                <Label htmlFor="input-scriptable-name" size="small">
+                  iOS Scriptable 脚本名称
+                </Label>
                 <Input
-                  id="input-worker-url"
-                  placeholder="https://ms-todo-clone.<your-subdomain>.workers.dev"
-                  value={apiBaseUrl}
-                  onChange={(_, data) => setApiBaseUrl(data.value)}
+                  id="input-scriptable-name"
+                  value={scriptableNameInput}
+                  onChange={(_, data) => setScriptableNameInput(data.value)}
                   style={{ width: '100%', marginTop: 4 }}
                 />
               </div>
+
+              <Checkbox
+                id="chk-auto-icloud-open"
+                checked={autoIcloudEnabled}
+                onChange={(_, data) => setAutoIcloudEnabled(Boolean(data.checked))}
+                label="在 iPhone 上每次打开本应用时自动唤起 Scriptable 同步 iCloud（5 分钟冷却防循环）"
+              />
+
               <div>
-                <Label htmlFor="input-sync-token">Bearer Sync Token</Label>
+                <Label htmlFor="input-worker-url" size="small">
+                  自定义服务器地址（同源部署保持留空）
+                </Label>
                 <Input
-                  id="input-sync-token"
-                  type="password"
-                  placeholder="对应 wrangler secret put SYNC_API_TOKEN"
-                  value={syncToken}
-                  onChange={(_, data) => setSyncToken(data.value)}
+                  id="input-worker-url"
+                  placeholder="留空即可使用当前域名"
+                  value={apiBaseInput}
+                  onChange={(_, data) => setApiBaseInput(data.value)}
                   style={{ width: '100%', marginTop: 4 }}
                 />
               </div>
@@ -728,8 +1070,8 @@ export function App() {
               <Button appearance="secondary" onClick={() => setSyncDialogOpen(false)}>
                 取消
               </Button>
-              <Button appearance="primary" onClick={() => void handleSaveSyncSettings()}>
-                保存配置
+              <Button appearance="primary" onClick={handleSaveSyncSettings}>
+                保存设置
               </Button>
             </DialogActions>
           </DialogBody>

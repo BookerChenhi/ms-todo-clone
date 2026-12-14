@@ -3,17 +3,20 @@
 // icon-color: blue; icon-glyph: check-double;
 
 /**
- * MS To Do Clone <-> Apple iCloud Reminders Bidirectional Sync Bridge
+ * MS To Do Clone <-> Apple iCloud Reminders Bidirectional Sync Bridge (Multi-User)
  *
- * Runs inside the free iOS App Store app "Scriptable" (no Apple Developer account required).
- * Uses native EventKit bindings (`Calendar.forReminders`, `Reminder.all`) and syncs with
- * your Cloudflare Pages / Worker `/api/bridge/reminders/sync` endpoint.
+ * 每个用户登录 To Do 网页后，点左下角「账号与 iCloud」复制自己的专属 Bridge Token，
+ * 填入下方 MY_BRIDGE_TOKEN，即可只同步自己账号下的任务，与他人完全隔离。
+ *
+ * 支持两种触发方式：
+ * 1. 从 To Do iPhone PWA 点击「同步 iCloud」（或开启「打开时自动同步」）唤起，同步完毕自动跳回网页。
+ * 2. 通过苹果「快捷指令」自动化（如打开/关闭提醒事项、每天定时）在后台静默运行。
  */
 
 const WORKER_BASE_URL = "https://你的项目名.pages.dev";
-const SYNC_API_TOKEN = "填入你在Cloudflare设置的SYNC_API_TOKEN";
+const MY_BRIDGE_TOKEN = "从ToDo网页左下角[账号与iCloud]复制你的专属令牌";
 const DEVICE_ID = Device.name() || "ios-scriptable";
-const STATE_KEY = "ms_todo_clone_last_synced_at";
+const STATE_KEY = "ms_todo_clone_last_synced_at_v2";
 
 function toIsoOrNull(date) {
   return date ? new Date(date).toISOString() : null;
@@ -40,6 +43,17 @@ function getLastSyncedAt() {
 
 function setLastSyncedAt(iso) {
   Keychain.set(STATE_KEY, iso);
+}
+
+function getReturnUrl() {
+  try {
+    if (args && args.queryParameters && args.queryParameters.returnUrl) {
+      return String(args.queryParameters.returnUrl);
+    }
+  } catch (_) {
+    // ignore
+  }
+  return null;
 }
 
 async function runSync() {
@@ -86,7 +100,7 @@ async function runSync() {
   req.method = "POST";
   req.headers = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${SYNC_API_TOKEN}`,
+    Authorization: `Bearer ${MY_BRIDGE_TOKEN}`,
   };
   req.body = JSON.stringify(payload);
 
@@ -148,7 +162,7 @@ async function runSync() {
     ackReq.method = "POST";
     ackReq.headers = {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${SYNC_API_TOKEN}`,
+      Authorization: `Bearer ${MY_BRIDGE_TOKEN}`,
     };
     ackReq.body = JSON.stringify({ taskBindings });
     await ackReq.loadJSON();
@@ -160,6 +174,13 @@ async function runSync() {
 
   const summary = `同步完成: 导入列表 ${result.stats.listsImported} / 新增 ${result.stats.tasksCreated} / 更新 ${result.stats.tasksUpdated} / 写回提醒事项 ${result.stats.actionsDispatched}`;
   console.log(summary);
+
+  const returnUrl = getReturnUrl();
+  if (returnUrl) {
+    Safari.open(returnUrl);
+    return;
+  }
+
   if (config.runsInApp) {
     const alert = new Alert();
     alert.title = "To Do ↔ iCloud 同步";

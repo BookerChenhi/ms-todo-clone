@@ -1,26 +1,20 @@
 import Dexie, { type Table } from 'dexie';
-import { getLocalTodayIsoDate, type ListGroup, type Task, type TaskList } from '@todo/shared';
+import type { ListGroup, Task, TaskList } from '@todo/shared';
 
 export interface SyncMetaRecord {
   key: string;
   value: string;
 }
 
-class TodoLocalDatabase extends Dexie {
+export class TodoLocalDatabase extends Dexie {
   listGroups!: Table<ListGroup, string>;
   taskLists!: Table<TaskList, string>;
   tasks!: Table<Task, string>;
   meta!: Table<SyncMetaRecord, string>;
 
-  constructor() {
-    super('ms-todo-clone-db');
+  constructor(userId: string) {
+    super(`ms-todo-clone-db-${userId}`);
     this.version(1).stores({
-      listGroups: 'id, sortOrder, updatedAt',
-      taskLists: 'id, groupId, sortOrder, updatedAt',
-      tasks: 'id, listId, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
-      meta: 'key',
-    });
-    this.version(2).stores({
       listGroups: 'id, sortOrder, updatedAt',
       taskLists: 'id, groupId, sortOrder, updatedAt',
       tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
@@ -29,19 +23,33 @@ class TodoLocalDatabase extends Dexie {
   }
 }
 
-export const localDb = new TodoLocalDatabase();
+const dbCache = new Map<string, TodoLocalDatabase>();
 
-export const DEFAULT_TASKS_LIST_ID = 'list-tasks';
+export function getUserDb(userId: string): TodoLocalDatabase {
+  let instance = dbCache.get(userId);
+  if (!instance) {
+    instance = new TodoLocalDatabase(userId);
+    dbCache.set(userId, instance);
+  }
+  return instance;
+}
 
-export async function ensureSeedData(): Promise<void> {
-  const existingDefault = await localDb.taskLists.get(DEFAULT_TASKS_LIST_ID);
-  if (existingDefault) return;
+export function defaultTasksListId(userId: string): string {
+  return `list-tasks-${userId}`;
+}
 
+export async function ensureUserDefaultList(
+  db: TodoLocalDatabase,
+  userId: string,
+): Promise<string> {
+  const lists = await db.taskLists.filter((l) => l.deletedAt === null).toArray();
+  const existingDefault = lists.find((l) => l.isSystemDefault);
+  if (existingDefault) return existingDefault.id;
+
+  const id = defaultTasksListId(userId);
   const now = new Date().toISOString();
-  const today = getLocalTodayIsoDate();
-
-  await localDb.taskLists.put({
-    id: DEFAULT_TASKS_LIST_ID,
+  await db.taskLists.put({
+    id,
     title: '任务',
     icon: 'home',
     themeColor: '#2564CF',
@@ -53,71 +61,5 @@ export async function ensureSeedData(): Promise<void> {
     updatedAt: now,
     deletedAt: null,
   });
-
-  const existingTaskCount = await localDb.tasks.count();
-  if (existingTaskCount === 0) {
-    await localDb.tasks.bulkPut([
-      {
-        id: 'task-welcome-1',
-        listId: DEFAULT_TASKS_LIST_ID,
-        title: '配置 Cloudflare Workers 与 D1 数据库同步',
-        notes: '在侧边栏左下角「同步设置」填入 Worker 地址与 Bearer Token 即可开启多端实时同步。',
-        isCompleted: false,
-        completedAt: null,
-        isImportant: true,
-        myDayDate: today,
-        dueDate: today,
-        dueHasTime: false,
-        reminderAt: null,
-        recurrence: null,
-        steps: [
-          {
-            id: 'step-welcome-1',
-            taskId: 'task-welcome-1',
-            title: '运行 wrangler d1 create ms-todo-db',
-            isCompleted: false,
-            sortOrder: 0,
-            createdAt: now,
-            updatedAt: now,
-            deletedAt: null,
-          },
-          {
-            id: 'step-welcome-2',
-            taskId: 'task-welcome-1',
-            title: '在 iPhone Scriptable 导入 iCloud 提醒事项同步脚本',
-            isCompleted: false,
-            sortOrder: 1,
-            createdAt: now,
-            updatedAt: now,
-            deletedAt: null,
-          },
-        ],
-        appleReminderId: null,
-        sortOrder: 0,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      },
-      {
-        id: 'task-welcome-2',
-        listId: DEFAULT_TASKS_LIST_ID,
-        title: '在 iPhone Safari 将本应用「添加到主屏幕」',
-        notes: '无需 Apple 开发者账号，即可像原生 App 一样全屏使用并支持离线缓存。',
-        isCompleted: false,
-        completedAt: null,
-        isImportant: false,
-        myDayDate: today,
-        dueDate: null,
-        dueHasTime: false,
-        reminderAt: null,
-        recurrence: null,
-        steps: [],
-        appleReminderId: null,
-        sortOrder: 1,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      },
-    ]);
-  }
+  return id;
 }

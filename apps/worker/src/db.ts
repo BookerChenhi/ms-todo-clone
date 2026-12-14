@@ -2,6 +2,7 @@ import type { ListGroup, RecurrenceRule, Task, TaskList, TaskStep } from '@todo/
 
 interface GroupRow {
   id: string;
+  user_id: string;
   title: string;
   sort_order: number;
   is_expanded: number;
@@ -12,6 +13,7 @@ interface GroupRow {
 
 interface ListRow {
   id: string;
+  user_id: string;
   title: string;
   icon: string;
   theme_color: string;
@@ -26,6 +28,7 @@ interface ListRow {
 
 interface TaskRow {
   id: string;
+  user_id: string;
   list_id: string;
   title: string;
   notes: string;
@@ -46,6 +49,7 @@ interface TaskRow {
 
 interface StepRow {
   id: string;
+  user_id: string;
   task_id: string;
   title: string;
   is_completed: number;
@@ -128,30 +132,55 @@ function rowToTask(row: TaskRow, steps: TaskStep[]): Task {
   };
 }
 
-export async function loadAllGroups(db: D1Database, since: string | null): Promise<ListGroup[]> {
+export async function loadAllGroups(
+  db: D1Database,
+  userId: string,
+  since: string | null,
+): Promise<ListGroup[]> {
   const stmt = since
-    ? db.prepare('SELECT * FROM list_groups WHERE updated_at > ? ORDER BY sort_order ASC').bind(since)
-    : db.prepare('SELECT * FROM list_groups ORDER BY sort_order ASC');
+    ? db
+        .prepare('SELECT * FROM list_groups WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM list_groups WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
   const { results } = await stmt.all<GroupRow>();
   return results.map(rowToGroup);
 }
 
-export async function loadAllLists(db: D1Database, since: string | null): Promise<TaskList[]> {
+export async function loadAllLists(
+  db: D1Database,
+  userId: string,
+  since: string | null,
+): Promise<TaskList[]> {
   const stmt = since
-    ? db.prepare('SELECT * FROM task_lists WHERE updated_at > ? ORDER BY sort_order ASC').bind(since)
-    : db.prepare('SELECT * FROM task_lists ORDER BY sort_order ASC');
+    ? db
+        .prepare('SELECT * FROM task_lists WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM task_lists WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
   const { results } = await stmt.all<ListRow>();
   return results.map(rowToList);
 }
 
-export async function loadAllTasks(db: D1Database, since: string | null): Promise<Task[]> {
+export async function loadAllTasks(
+  db: D1Database,
+  userId: string,
+  since: string | null,
+): Promise<Task[]> {
   const taskStmt = since
-    ? db.prepare('SELECT * FROM tasks WHERE updated_at > ? ORDER BY sort_order ASC').bind(since)
-    : db.prepare('SELECT * FROM tasks ORDER BY sort_order ASC');
+    ? db
+        .prepare('SELECT * FROM tasks WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
   const { results: taskRows } = await taskStmt.all<TaskRow>();
 
   const { results: stepRows } = await db
-    .prepare('SELECT * FROM task_steps ORDER BY sort_order ASC')
+    .prepare('SELECT * FROM task_steps WHERE user_id = ? ORDER BY sort_order ASC')
+    .bind(userId)
     .all<StepRow>();
 
   const stepsByTask = new Map<string, TaskStep[]>();
@@ -164,21 +193,27 @@ export async function loadAllTasks(db: D1Database, since: string | null): Promis
   return taskRows.map((row) => rowToTask(row, stepsByTask.get(row.id) ?? []));
 }
 
-export async function upsertGroup(db: D1Database, group: ListGroup): Promise<void> {
+export async function upsertGroup(
+  db: D1Database,
+  userId: string,
+  group: ListGroup,
+): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO list_groups (id, title, sort_order, is_expanded, created_at, updated_at, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO list_groups (id, user_id, title, sort_order, is_expanded, created_at, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title,
          sort_order = excluded.sort_order,
          is_expanded = excluded.is_expanded,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
-       WHERE excluded.updated_at >= list_groups.updated_at`,
+       WHERE list_groups.user_id = excluded.user_id
+         AND excluded.updated_at >= list_groups.updated_at`,
     )
     .bind(
       group.id,
+      userId,
       group.title,
       group.sortOrder,
       group.isExpanded ? 1 : 0,
@@ -189,12 +224,16 @@ export async function upsertGroup(db: D1Database, group: ListGroup): Promise<voi
     .run();
 }
 
-export async function upsertList(db: D1Database, list: TaskList): Promise<void> {
+export async function upsertList(
+  db: D1Database,
+  userId: string,
+  list: TaskList,
+): Promise<void> {
   await db
     .prepare(
       `INSERT INTO task_lists (
-         id, title, icon, theme_color, group_id, is_system_default, apple_calendar_id, sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         id, user_id, title, icon, theme_color, group_id, is_system_default, apple_calendar_id, sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title,
          icon = excluded.icon,
@@ -204,10 +243,12 @@ export async function upsertList(db: D1Database, list: TaskList): Promise<void> 
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
-       WHERE excluded.updated_at >= task_lists.updated_at`,
+       WHERE task_lists.user_id = excluded.user_id
+         AND excluded.updated_at >= task_lists.updated_at`,
     )
     .bind(
       list.id,
+      userId,
       list.title,
       list.icon,
       list.themeColor,
@@ -222,14 +263,14 @@ export async function upsertList(db: D1Database, list: TaskList): Promise<void> 
     .run();
 }
 
-export async function upsertTask(db: D1Database, task: Task): Promise<void> {
+export async function upsertTask(db: D1Database, userId: string, task: Task): Promise<void> {
   await db
     .prepare(
       `INSERT INTO tasks (
-         id, list_id, title, notes, is_completed, completed_at, is_important,
+         id, user_id, list_id, title, notes, is_completed, completed_at, is_important,
          my_day_date, due_date, due_has_time, reminder_at, recurrence_json,
          apple_reminder_id, sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          list_id = excluded.list_id,
          title = excluded.title,
@@ -246,10 +287,12 @@ export async function upsertTask(db: D1Database, task: Task): Promise<void> {
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
-       WHERE excluded.updated_at >= tasks.updated_at`,
+       WHERE tasks.user_id = excluded.user_id
+         AND excluded.updated_at >= tasks.updated_at`,
     )
     .bind(
       task.id,
+      userId,
       task.listId,
       task.title,
       task.notes,
@@ -272,18 +315,20 @@ export async function upsertTask(db: D1Database, task: Task): Promise<void> {
   for (const step of task.steps) {
     await db
       .prepare(
-        `INSERT INTO task_steps (id, task_id, title, is_completed, sort_order, created_at, updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO task_steps (id, user_id, task_id, title, is_completed, sort_order, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            is_completed = excluded.is_completed,
            sort_order = excluded.sort_order,
            updated_at = excluded.updated_at,
            deleted_at = excluded.deleted_at
-         WHERE excluded.updated_at >= task_steps.updated_at`,
+         WHERE task_steps.user_id = excluded.user_id
+           AND excluded.updated_at >= task_steps.updated_at`,
       )
       .bind(
         step.id,
+        userId,
         task.id,
         step.title,
         step.isCompleted ? 1 : 0,

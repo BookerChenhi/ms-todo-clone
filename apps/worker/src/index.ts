@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { bearerAuthMiddleware, type WorkerEnv } from './auth.js';
+import { requireBridgeUser, requireUserSession, type AppBindings } from './auth.js';
+import { authRoutes } from './routes/auth.js';
 import { bridgeRoutes } from './routes/bridge.js';
 import { syncRoutes } from './routes/sync.js';
 
-const app = new Hono<{ Bindings: WorkerEnv }>();
+const app = new Hono<AppBindings>();
 
 app.use('/api/*', cors());
 
@@ -12,13 +13,16 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'ms-todo-clone-worker',
+    authMode: 'multi-user',
     env: c.env.APP_ENV ?? 'development',
     timestamp: new Date().toISOString(),
   });
 });
 
-app.use('/api/sync/*', bearerAuthMiddleware);
-app.use('/api/bridge/*', bearerAuthMiddleware);
+app.route('/api/auth', authRoutes);
+
+app.use('/api/sync/*', requireUserSession);
+app.use('/api/bridge/*', requireBridgeUser);
 
 app.route('/api/sync', syncRoutes);
 app.route('/api/bridge', bridgeRoutes);

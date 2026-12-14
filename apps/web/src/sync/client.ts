@@ -4,69 +4,55 @@ import {
   type SyncDeltaRequest,
   type SyncDeltaResponse,
 } from '@todo/shared';
-import { localDb } from '../db/localDb';
+import { getApiBaseUrl } from '../auth/authClient';
+import type { TodoLocalDatabase } from '../db/localDb';
 
-export interface SyncConfig {
-  apiBaseUrl: string;
-  syncToken: string;
-  lastSyncedAt: string | null;
-}
-
-const KEY_API_BASE_URL = 'sync.apiBaseUrl';
-const KEY_SYNC_TOKEN = 'sync.token';
 const KEY_LAST_SYNCED_AT = 'sync.lastSyncedAt';
 
-export async function loadSyncConfig(): Promise<SyncConfig> {
-  const [urlRec, tokenRec, lastRec] = await Promise.all([
-    localDb.meta.get(KEY_API_BASE_URL),
-    localDb.meta.get(KEY_SYNC_TOKEN),
-    localDb.meta.get(KEY_LAST_SYNCED_AT),
-  ]);
-
-  return {
-    apiBaseUrl: urlRec?.value ?? '',
-    syncToken: tokenRec?.value ?? '',
-    lastSyncedAt: lastRec?.value ?? null,
-  };
+export class AuthExpiredError extends Error {
+  constructor() {
+    super('登录已过期，请重新登录');
+    this.name = 'AuthExpiredError';
+  }
 }
 
-export async function saveSyncConfig(apiBaseUrl: string, syncToken: string): Promise<void> {
-  await localDb.meta.bulkPut([
-    { key: KEY_API_BASE_URL, value: apiBaseUrl.trim().replace(/\/+$/, '') },
-    { key: KEY_SYNC_TOKEN, value: syncToken.trim() },
-  ]);
+export async function getLastSyncedAt(db: TodoLocalDatabase): Promise<string | null> {
+  const rec = await db.meta.get(KEY_LAST_SYNCED_AT);
+  return rec?.value ?? null;
 }
 
-export async function runDeltaSync(): Promise<{ serverTime: string; updatedCount: number }> {
-  const config = await loadSyncConfig();
-  const baseUrl = config.apiBaseUrl || '';
-  const endpoint = `${baseUrl}/api/sync/delta`;
+export async function runDeltaSync(
+  db: TodoLocalDatabase,
+  sessionToken: string,
+): Promise<{ serverTime: string; updatedCount: number }> {
+  const endpoint = `${getApiBaseUrl()}/api/sync/delta`;
+  const lastSyncedAt = await getLastSyncedAt(db);
 
   const [groups, lists, tasks] = await Promise.all([
-    localDb.listGroups.toArray(),
-    localDb.taskLists.toArray(),
-    localDb.tasks.toArray(),
+    db.listGroups.toArray(),
+    db.taskLists.toArray(),
+    db.tasks.toArray(),
   ]);
 
   const payload: SyncDeltaRequest = {
-    since: config.lastSyncedAt,
+    since: lastSyncedAt,
     groups,
     lists,
     tasks,
   };
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (config.syncToken) {
-    headers.Authorization = `Bearer ${config.syncToken}`;
-  }
-
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
     body: JSON.stringify(payload),
   });
+
+  if (res.status === 401) {
+    throw new AuthExpiredError();
+  }
 
   if (!res.ok) {
     throw new Error(`同步失败 (${res.status}): ${await res.text()}`);
@@ -75,31 +61,31 @@ export async function runDeltaSync(): Promise<{ serverTime: string; updatedCount
   const data = (await res.json()) as SyncDeltaResponse;
   let updatedCount = 0;
 
-  await localDb.transaction('rw', localDb.listGroups, localDb.taskLists, localDb.tasks, localDb.meta, async () => {
+  await db.transaction('rw', db.listGroups, db.taskLists, db.tasks, db.meta, async () => {
     for (const remoteGroup of data.groups) {
-      const local = await localDb.listGroups.get(remoteGroup.id);
+      const local = await db.listGroups.get(remoteGroup.id);
       if (!local || isIncomingNewer(local.updatedAt, remoteGroup.updatedAt)) {
-        await localDb.listGroups.put(remoteGroup);
+        await db.listGroups.put(remoteGroup);
         updatedCount += 1;
       }
     }
 
     for (const remoteList of data.lists) {
-      const local = await localDb.taskLists.get(remoteList.id);
+      const local = await db.taskLists.get(remoteList.id);
       if (!local || isIncomingNewer(local.updatedAt, remoteList.updatedAt)) {
-        await localDb.taskLists.put(remoteList);
+        await db.taskLists.put(remoteList);
         updatedCount += 1;
       }
     }
 
     for (const remoteTask of data.tasks) {
-      const local = await localDb.tasks.get(remoteTask.id);
+      const local = await db.tasks.get(remoteTask.id);
       const merged = local ? mergeTasksLww(local, remoteTask) : remoteTask;
-      await localDb.tasks.put(merged);
+      await db.tasks.put(merged);
       updatedCount += 1;
     }
 
-    await localDb.meta.put({ key: KEY_LAST_SYNCED_AT, value: data.serverTime });
+    await db.meta.put({ key: KEY_LAST_SYNCED_AT, value: data.serverTime });
   });
 
   return { serverTime: data.serverTime, updatedCount };
