@@ -1,0 +1,26 @@
+name: Build Windows Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @todo/web build
+      - run: npx --yes @tauri-apps/cli build --config apps/desktop/src-tauri/tauri.conf.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ms-todo-clone-windows-installers
+          path: apps/desktop/src-tauri/target/release/bundle/**/*.exe

@@ -1,0 +1,221 @@
+import { Hono } from 'hono';
+import {
+  applePriorityToImportant,
+  isIncomingNewer,
+  mergeAppleReminderIntoTask,
+  taskToAppleReminderPayload,
+  type BridgeSyncAction,
+  type BridgeSyncRequest,
+  type BridgeSyncResponse,
+  type Task,
+  type TaskList,
+} from '@todo/shared';
+import type { WorkerEnv } from '../auth.js';
+import { loadAllLists, loadAllTasks, upsertList, upsertTask } from '../db.js';
+
+export const bridgeRoutes = new Hono<{ Bindings: WorkerEnv }>();
+
+/**
+ * Bidirectional sync endpoint called by iOS Scriptable (EventKit) or Apple Shortcuts.
+ * 1. Matches / imports Apple Reminder lists -> task_lists.
+ * 2. Reconciles incoming EKReminders against D1 tasks via LWW while preserving MS To Do fields.
+ * 3. Returns concrete `actions` for iOS EventKit to apply (create/update/delete reminders).
+ */
+bridgeRoutes.post('/reminders/sync', async (c) => {
+  const body = await c.req.json<BridgeSyncRequest>();
+  const db = c.env.DB;
+  const now = new Date().toISOString();
+
+  const existingLists = await loadAllLists(db, null);
+  const existingTasks = await loadAllTasks(db, null);
+
+  const listByAppleId = new Map<string, TaskList>();
+  const listByTitleLower = new Map<string, TaskList>();
+  for (const list of existingLists) {
+    if (list.appleCalendarId) {
+      listByAppleId.set(list.appleCalendarId, list);
+    }
+    if (!list.deletedAt) {
+      listByTitleLower.set(list.title.trim().toLowerCase(), list);
+    }
+  }
+
+  let listsImported = 0;
+  for (const appleList of body.lists ?? []) {
+    const matched =
+      listByAppleId.get(appleList.appleCalendarId) ??
+      listByTitleLower.get(appleList.title.trim().toLowerCase());
+
+    if (matched) {
+      if (matched.appleCalendarId !== appleList.appleCalendarId) {
+        const updated: TaskList = {
+          ...matched,
+          appleCalendarId: appleList.appleCalendarId,
+          updatedAt: now,
+        };
+        await upsertList(db, updated);
+        listByAppleId.set(appleList.appleCalendarId, updated);
+      }
+    } else {
+      const created: TaskList = {
+        id: `list-${crypto.randomUUID()}`,
+        title: appleList.title,
+        icon: 'list',
+        themeColor: appleList.colorHex || '#2564CF',
+        groupId: null,
+        isSystemDefault: false,
+        appleCalendarId: appleList.appleCalendarId,
+        sortOrder: existingLists.length + listsImported,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+      await upsertList(db, created);
+      listByAppleId.set(appleList.appleCalendarId, created);
+      existingLists.push(created);
+      listsImported += 1;
+    }
+  }
+
+  const taskByAppleId = new Map<string, Task>();
+  for (const task of existingTasks) {
+    if (task.appleReminderId) {
+      taskByAppleId.set(task.appleReminderId, task);
+    }
+  }
+
+  const seenAppleIds = new Set<string>();
+  let tasksCreated = 0;
+  let tasksUpdated = 0;
+
+  for (const incoming of body.reminders ?? []) {
+    seenAppleIds.add(incoming.appleReminderId);
+    const targetList = listByAppleId.get(incoming.appleCalendarId);
+    const targetListId = targetList?.id ?? 'list-tasks';
+    const existing = taskByAppleId.get(incoming.appleReminderId);
+
+    if (!existing) {
+      if (incoming.isDeleted) continue;
+      const createdTask: Task = {
+        id: `task-${crypto.randomUUID()}`,
+        listId: targetListId,
+        title: incoming.title,
+        notes: incoming.notes ?? '',
+        isCompleted: incoming.isCompleted,
+        completedAt: incoming.completedAt,
+        isImportant: applePriorityToImportant(incoming.priority ?? 0),
+        myDayDate: null,
+        dueDate: incoming.dueDate,
+        dueHasTime: incoming.dueHasTime,
+        reminderAt: null,
+        recurrence: null,
+        steps: [],
+        appleReminderId: incoming.appleReminderId,
+        sortOrder: existingTasks.length + tasksCreated,
+        createdAt: incoming.updatedAt || now,
+        updatedAt: incoming.updatedAt || now,
+        deletedAt: null,
+      };
+      await upsertTask(db, createdTask);
+      taskByAppleId.set(incoming.appleReminderId, createdTask);
+      existingTasks.push(createdTask);
+      tasksCreated += 1;
+    } else if (isIncomingNewer(existing.updatedAt, incoming.updatedAt)) {
+      const merged = mergeAppleReminderIntoTask(existing, incoming, targetListId);
+      await upsertTask(db, merged);
+      taskByAppleId.set(incoming.appleReminderId, merged);
+      tasksUpdated += 1;
+    }
+  }
+
+  // Build outbound actions for tasks that changed on Windows/Web since lastSyncedAt
+  const actions: BridgeSyncAction[] = [];
+  const listById = new Map(existingLists.map((l) => [l.id, l]));
+  const lastSyncedAt = body.lastSyncedAt;
+
+  for (const task of existingTasks) {
+    const parentList = listById.get(task.listId);
+    const appleCalendarId = parentList?.appleCalendarId ?? null;
+
+    const needsPush =
+      !task.appleReminderId ||
+      !lastSyncedAt ||
+      isIncomingNewer(lastSyncedAt, task.updatedAt);
+
+    if (!needsPush) continue;
+
+    if (task.deletedAt) {
+      if (task.appleReminderId) {
+        actions.push({
+          action: 'delete_reminder',
+          taskId: task.id,
+          appleReminderId: task.appleReminderId,
+          appleCalendarId,
+        });
+      }
+      continue;
+    }
+
+    // Skip echoing back a reminder that just arrived untouched from Apple in this request
+    if (task.appleReminderId && seenAppleIds.has(task.appleReminderId)) {
+      const incomingMatch = body.reminders.find(
+        (r) => r.appleReminderId === task.appleReminderId,
+      );
+      if (incomingMatch && !isIncomingNewer(incomingMatch.updatedAt, task.updatedAt)) {
+        continue;
+      }
+    }
+
+    actions.push({
+      action: 'upsert_reminder',
+      taskId: task.id,
+      listId: task.listId,
+      appleReminderId: task.appleReminderId,
+      appleCalendarId,
+      payload: {
+        ...taskToAppleReminderPayload(task, appleCalendarId ?? ''),
+        listTitle: parentList?.title ?? '任务',
+      },
+    });
+  }
+
+  const response: BridgeSyncResponse = {
+    serverTime: now,
+    actions,
+    stats: {
+      listsImported,
+      tasksCreated,
+      tasksUpdated,
+      actionsDispatched: actions.length,
+    },
+  };
+  return c.json(response);
+});
+
+/**
+ * Callback called by iOS Scriptable after creating new EKReminders/EKCalendars
+ * so D1 stores their native Apple identifiers for future incremental syncs.
+ */
+bridgeRoutes.post('/reminders/ack', async (c) => {
+  const body = await c.req.json<{
+    taskBindings?: Array<{ taskId: string; appleReminderId: string }>;
+    listBindings?: Array<{ listId: string; appleCalendarId: string }>;
+  }>();
+  const db = c.env.DB;
+
+  for (const binding of body.listBindings ?? []) {
+    await db
+      .prepare('UPDATE task_lists SET apple_calendar_id = ? WHERE id = ?')
+      .bind(binding.appleCalendarId, binding.listId)
+      .run();
+  }
+
+  for (const binding of body.taskBindings ?? []) {
+    await db
+      .prepare('UPDATE tasks SET apple_reminder_id = ? WHERE id = ?')
+      .bind(binding.appleReminderId, binding.taskId)
+      .run();
+  }
+
+  return c.json({ ok: true });
+});

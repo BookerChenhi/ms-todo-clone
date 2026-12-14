@@ -1,0 +1,23 @@
+name = "ms-todo-clone"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Static frontend assets built by apps/web (single-origin deployment)
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Create your D1 database once with:
+#   wrangler d1 create ms-todo-db
+# Then replace `database_id` below with the returned UUID.
+[[d1_databases]]
+binding = "DB"
+database_name = "ms-todo-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Set a personal sync token in Cloudflare before deploying:
+#   wrangler secret put SYNC_API_TOKEN
+[vars]
+APP_ENV = "development"
