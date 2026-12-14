@@ -7,16 +7,31 @@
  *
  * Runs inside the free iOS App Store app "Scriptable" (no Apple Developer account required).
  * Uses native EventKit bindings (`Calendar.forReminders`, `Reminder.all`) and syncs with
- * your Cloudflare Worker `/api/bridge/reminders/sync` endpoint.
+ * your Cloudflare Pages / Worker `/api/bridge/reminders/sync` endpoint.
  */
 
-const WORKER_BASE_URL = "https://ms-todo-clone.YOUR-SUBDOMAIN.workers.dev";
-const SYNC_API_TOKEN = "REPLACE_WITH_YOUR_SYNC_API_TOKEN";
+const WORKER_BASE_URL = "https://你的项目名.pages.dev";
+const SYNC_API_TOKEN = "填入你在Cloudflare设置的SYNC_API_TOKEN";
 const DEVICE_ID = Device.name() || "ios-scriptable";
 const STATE_KEY = "ms_todo_clone_last_synced_at";
 
 function toIsoOrNull(date) {
   return date ? new Date(date).toISOString() : null;
+}
+
+function toLocalYmd(date) {
+  if (!date) return null;
+  const d = new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function parseLocalYmd(ymd) {
+  const parts = String(ymd).split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2], 9, 0, 0);
 }
 
 function getLastSyncedAt() {
@@ -59,9 +74,11 @@ async function runSync() {
       isCompleted: Boolean(r.isCompleted),
       completedAt: toIsoOrNull(r.completionDate),
       priority: typeof r.priority === "number" ? r.priority : 0,
-      dueDate: r.dueDate ? new Date(r.dueDate).toISOString().slice(0, 10) : null,
+      dueDate: toLocalYmd(r.dueDate),
       dueHasTime: Boolean(r.dueDateIncludesTime),
-      updatedAt: toIsoOrNull(r.lastModifiedDate || r.creationDate) || new Date().toISOString(),
+      updatedAt:
+        toIsoOrNull(r.lastModifiedDate || r.completionDate || r.creationDate) ||
+        new Date().toISOString(),
     })),
   };
 
@@ -109,7 +126,7 @@ async function runSync() {
       target.priority = typeof action.payload.priority === "number" ? action.payload.priority : 0;
 
       if (action.payload.dueDate) {
-        target.dueDate = new Date(`${action.payload.dueDate}T09:00:00`);
+        target.dueDate = parseLocalYmd(action.payload.dueDate);
         target.dueDateIncludesTime = Boolean(action.payload.dueHasTime);
       } else {
         target.dueDate = null;
@@ -141,7 +158,7 @@ async function runSync() {
     setLastSyncedAt(result.serverTime);
   }
 
-  const summary = `同步完成: 新增 ${result.stats.tasksCreated} / 更新 ${result.stats.tasksUpdated} / 下发 ${result.stats.actionsDispatched}`;
+  const summary = `同步完成: 导入列表 ${result.stats.listsImported} / 新增 ${result.stats.tasksCreated} / 更新 ${result.stats.tasksUpdated} / 写回提醒事项 ${result.stats.actionsDispatched}`;
   console.log(summary);
   if (config.runsInApp) {
     const alert = new Alert();
@@ -150,7 +167,19 @@ async function runSync() {
     alert.addAction("好");
     await alert.present();
   }
-  Script.complete();
 }
 
-await runSync();
+try {
+  await runSync();
+} catch (err) {
+  console.error(err);
+  if (config.runsInApp) {
+    const alert = new Alert();
+    alert.title = "同步失败";
+    alert.message = String(err && err.message ? err.message : err);
+    alert.addAction("好");
+    await alert.present();
+  }
+} finally {
+  Script.complete();
+}
