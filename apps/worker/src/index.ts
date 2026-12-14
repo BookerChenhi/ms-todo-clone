@@ -23,4 +23,11 @@ app.use('/api/bridge/*', bearerAuthMiddleware);
 app.route('/api/sync', syncRoutes);
 app.route('/api/bridge', bridgeRoutes);
 
+app.all('*', (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.notFound();
+});
+
 export default app;
