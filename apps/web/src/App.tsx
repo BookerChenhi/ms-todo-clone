@@ -18,8 +18,12 @@ import {
   Attach16Regular,
   CalendarLtr20Regular,
   Checkmark16Filled,
+  Checkmark20Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
+  Delete16Regular,
+  Dismiss20Regular,
+  Edit16Regular,
   Home20Regular,
   Navigation20Regular,
   Note16Regular,
@@ -51,7 +55,13 @@ import {
 } from './auth/authClient';
 import { AuthScreen } from './components/AuthScreen';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
-import { ensureUserDefaultList, getUserDb, markEntityDirty } from './db/localDb';
+import {
+  ensureCleanSyncEpoch,
+  ensureUserDefaultList,
+  getUserDb,
+  markEntitiesDirty,
+  markEntityDirty,
+} from './db/localDb';
 import {
   checkDueReminders,
   getNotificationPermission,
@@ -80,7 +90,6 @@ const SMART_LIST_DEFAULTS: Record<SmartListKey, { title: string; bg: string }> =
   tasks: { title: '任务', bg: THEME_PALETTES[3].bg },
 };
 
-// Auto-sync triggers: on open, every 30 minutes, on network online, and immediately on every create/edit/complete/delete
 const AUTO_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const REMINDER_CHECK_INTERVAL_MS = 15_000;
 const CUSTOM_THEME_STORAGE_KEY = 'ms_todo_view_themes_v1';
@@ -166,6 +175,11 @@ interface TodoWorkspaceProps {
   onSignedOut: () => void;
 }
 
+interface DeleteListFlow {
+  list: TaskList;
+  step: 1 | 2 | 3;
+}
+
 function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   const today = getLocalTodayIsoDate();
   const db = useMemo(() => getUserDb(session.user.id), [session.user.id]);
@@ -180,6 +194,11 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [viewThemes, setViewThemes] = useState<Record<string, string>>(() => loadSavedViewThemes());
 
+  // Rename & 3-step delete state for custom groups/lists
+  const [renamingListId, setRenamingListId] = useState<string | null>(null);
+  const [renamingTitle, setRenamingTitle] = useState('');
+  const [deleteListFlow, setDeleteListFlow] = useState<DeleteListFlow | null>(null);
+
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
   const [apiBaseInput, setApiBaseInput] = useState(() => getApiBaseUrl());
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
@@ -190,8 +209,8 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
 
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const syncPendingRef = useRef(false);
+  const userNavigatedRef = useRef(false);
 
-  // Live Natural-Language Recognition (e.g. "tomorrow 2PM", "明天下午3点")
   const parsedInput = useMemo(() => {
     if (!newTaskTitle.trim() || nlpDismissedFor === newTaskTitle) {
       return null;
@@ -248,16 +267,15 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     [db, session.token, onSignedOut, showToast],
   );
 
-  // Immediate sync trigger on every task creation, edit, completion, deletion, or list creation
   const triggerImmediateSync = useCallback(() => {
     void performSync({ silent: true });
   }, [performSync]);
 
-  // 1. Auto-refresh ONCE on open + every 30 minutes + when network reconnects
+  // 1. Clean epoch reset (once) -> ensure default list -> immediate sync on open + 30-min refresh
   useEffect(() => {
-    void ensureUserDefaultList(db, session.user.id).then(() => {
-      void performSync({ silent: true });
-    });
+    void ensureCleanSyncEpoch(db, session.user.id)
+      .then(() => ensureUserDefaultList(db, session.user.id))
+      .then(() => performSync({ silent: true }));
 
     const onOnline = () => {
       void performSync({ silent: true });
@@ -288,6 +306,17 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     [] as Task[],
   );
 
+  // Default landing view on every app open: open the "Work" group automatically
+  useEffect(() => {
+    if (userNavigatedRef.current) return;
+    const workList = lists.find(
+      (l) => !l.isSystemDefault && l.title.trim().toLowerCase() === 'work',
+    );
+    if (workList) {
+      setActiveView({ kind: 'list', listId: workList.id });
+    }
+  }, [lists]);
+
   // 2. Windows / Desktop Push Notification reminder watcher (every 15 seconds)
   useEffect(() => {
     const runCheck = () => {
@@ -315,6 +344,10 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   const counts = useMemo(() => {
     const active = allTasks.filter((t) => !t.isCompleted);
     const byList = new Map<string, number>();
+    const totalByList = new Map<string, number>();
+    for (const task of allTasks) {
+      totalByList.set(task.listId, (totalByList.get(task.listId) ?? 0) + 1);
+    }
     for (const task of active) {
       byList.set(task.listId, (byList.get(task.listId) ?? 0) + 1);
     }
@@ -324,6 +357,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
       planned: active.filter((t) => t.dueDate !== null).length,
       tasks: active.length,
       byList,
+      totalByList,
     };
   }, [allTasks, today]);
 
@@ -359,6 +393,11 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     [allTasks, selectedTaskId],
   );
 
+  const activeCustomList = useMemo(() => {
+    if (activeView.kind !== 'list') return null;
+    return lists.find((l) => l.id === activeView.listId && !l.isSystemDefault) ?? null;
+  }, [activeView, lists]);
+
   const currentViewKey =
     activeView.kind === 'smart' ? `smart:${activeView.key}` : `list:${activeView.listId}`;
 
@@ -374,7 +413,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     }
     const list = lists.find((l) => l.id === activeView.listId);
     return {
-      title: list?.title ?? '列表',
+      title: list?.title ?? '分组',
       subtitle: null,
       bg: customBg ?? (list?.themeColor || THEME_PALETTES[0].bg),
     };
@@ -460,9 +499,97 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
       deletedAt: null,
     });
     await markEntityDirty(db, 'list', id);
+    userNavigatedRef.current = true;
     setNewListTitle('');
     setActiveView({ kind: 'list', listId: id });
     setSidebarOpen(false);
+    triggerImmediateSync();
+  }
+
+  function startRenameList(list: TaskList) {
+    userNavigatedRef.current = true;
+    setActiveView({ kind: 'list', listId: list.id });
+    setRenamingListId(list.id);
+    setRenamingTitle(list.title);
+    setSidebarOpen(false);
+  }
+
+  async function handleCommitRenameList(e?: FormEvent) {
+    if (e) e.preventDefault();
+    if (!renamingListId) return;
+    const trimmed = renamingTitle.trim();
+    const target = lists.find((l) => l.id === renamingListId);
+    setRenamingListId(null);
+    if (!target || !trimmed || trimmed === target.title) return;
+
+    await db.taskLists.put({
+      ...target,
+      title: trimmed,
+      updatedAt: new Date().toISOString(),
+    });
+    await markEntityDirty(db, 'list', target.id);
+    showToast(`已将分组重命名为「${trimmed}」`);
+    triggerImmediateSync();
+  }
+
+  function startDeleteList(list: TaskList) {
+    setDeleteListFlow({ list, step: 1 });
+  }
+
+  async function handleExecuteDeleteList() {
+    if (!deleteListFlow) return;
+    const targetList = deleteListFlow.list;
+    const now = new Date().toISOString();
+
+    const tasksInList = await db.tasks
+      .where('listId')
+      .equals(targetList.id)
+      .filter((t) => t.deletedAt === null)
+      .toArray();
+
+    const deletedTasks: Task[] = tasksInList.map((t) => ({
+      ...t,
+      deletedAt: now,
+      updatedAt: now,
+    }));
+
+    await db.transaction('rw', [db.taskLists, db.tasks, db.dirty], async () => {
+      await db.taskLists.put({
+        ...targetList,
+        deletedAt: now,
+        updatedAt: now,
+      });
+      if (deletedTasks.length > 0) {
+        await db.tasks.bulkPut(deletedTasks);
+      }
+      await markEntitiesDirty(db, [
+        { kind: 'list', entityId: targetList.id },
+        ...deletedTasks.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+      ]);
+    });
+
+    setDeleteListFlow(null);
+
+    if (selectedTask && selectedTask.listId === targetList.id) {
+      setSelectedTaskId(null);
+    }
+
+    if (activeView.kind === 'list' && activeView.listId === targetList.id) {
+      userNavigatedRef.current = true;
+      const remainingCustom = customLists.filter((l) => l.id !== targetList.id);
+      const fallbackWork = remainingCustom.find(
+        (l) => l.title.trim().toLowerCase() === 'work',
+      );
+      if (fallbackWork) {
+        setActiveView({ kind: 'list', listId: fallbackWork.id });
+      } else if (remainingCustom[0]) {
+        setActiveView({ kind: 'list', listId: remainingCustom[0].id });
+      } else {
+        setActiveView({ kind: 'smart', key: 'my-day' });
+      }
+    }
+
+    showToast(`已彻底删除分组「${targetList.title}」及其中的 ${deletedTasks.length} 条任务`);
     triggerImmediateSync();
   }
 
@@ -521,6 +648,8 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   }
 
   function selectView(view: ActiveView) {
+    userNavigatedRef.current = true;
+    setRenamingListId(null);
     setActiveView(view);
     setSidebarOpen(false);
   }
@@ -610,6 +739,10 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     .slice(0, 1)
     .toUpperCase();
 
+  const deleteTargetTaskCount = deleteListFlow
+    ? (counts.totalByList.get(deleteListFlow.list.id) ?? 0)
+    : 0;
+
   return (
     <div
       className="todo-shell"
@@ -621,7 +754,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
       />
 
       {/* Left Mica Navigation Sidebar */}
-      <aside className={`todo-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="任务列表导航">
+      <aside className={`todo-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="任务分组导航">
         <div className="sidebar-brand">
           <div className="user-profile-row">
             <span className="user-avatar">{avatarInitial}</span>
@@ -716,17 +849,44 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             const count = counts.byList.get(list.id) ?? 0;
             const isActive = activeView.kind === 'list' && activeView.listId === list.id;
             return (
-              <button
-                key={list.id}
-                id={`nav-list-${list.id}`}
-                type="button"
-                className={`nav-item ${isActive ? 'active' : ''}`}
-                onClick={() => selectView({ kind: 'list', listId: list.id })}
-              >
-                <TextBulletListLtr20Regular color="#2564CF" />
-                <span className="nav-item-label">{list.title}</span>
-                {count > 0 && <span className="nav-item-count">{count}</span>}
-              </button>
+              <div key={list.id} className={`nav-list-row ${isActive ? 'active' : ''}`}>
+                <button
+                  id={`nav-list-${list.id}`}
+                  type="button"
+                  className={`nav-item ${isActive ? 'active' : ''}`}
+                  onClick={() => selectView({ kind: 'list', listId: list.id })}
+                >
+                  <TextBulletListLtr20Regular color="#2564CF" />
+                  <span className="nav-item-label">{list.title}</span>
+                  {count > 0 && <span className="nav-item-count">{count}</span>}
+                </button>
+                <div className="nav-list-actions">
+                  <button
+                    type="button"
+                    className="nav-icon-btn"
+                    title={`重命名分组「${list.title}」`}
+                    aria-label={`重命名分组 ${list.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startRenameList(list);
+                    }}
+                  >
+                    <Edit16Regular />
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-icon-btn danger"
+                    title={`删除分组「${list.title}」`}
+                    aria-label={`删除分组 ${list.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startDeleteList(list);
+                    }}
+                  >
+                    <Delete16Regular />
+                  </button>
+                </div>
+              </div>
             );
           })}
         </nav>
@@ -737,7 +897,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             size="small"
             appearance="underline"
             contentBefore={<Add20Regular />}
-            placeholder="新建列表"
+            placeholder="新建分组"
             value={newListTitle}
             onChange={(_, data) => setNewListTitle(data.value)}
             style={{ flex: 1 }}
@@ -778,7 +938,52 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               onClick={() => setSidebarOpen(true)}
             />
             <div>
-              <h1 className="todo-list-title">{currentHeader.title}</h1>
+              {activeCustomList && renamingListId === activeCustomList.id ? (
+                <form
+                  className="header-rename-form"
+                  onSubmit={(e) => void handleCommitRenameList(e)}
+                >
+                  <input
+                    id="input-rename-list"
+                    className="header-rename-input"
+                    value={renamingTitle}
+                    autoFocus
+                    onChange={(e) => setRenamingTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setRenamingListId(null);
+                      }
+                    }}
+                  />
+                  <Button
+                    id="btn-rename-list-confirm"
+                    type="submit"
+                    size="small"
+                    appearance="primary"
+                    icon={<Checkmark20Regular />}
+                  >
+                    保存
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    appearance="subtle"
+                    icon={<Dismiss20Regular color="#FFFFFF" />}
+                    onClick={() => setRenamingListId(null)}
+                  />
+                </form>
+              ) : (
+                <h1
+                  className="todo-list-title"
+                  title={activeCustomList ? '双击可重命名分组' : undefined}
+                  style={activeCustomList ? { cursor: 'pointer' } : undefined}
+                  onDoubleClick={() => {
+                    if (activeCustomList) startRenameList(activeCustomList);
+                  }}
+                >
+                  {currentHeader.title}
+                </h1>
+              )}
               {currentHeader.subtitle && (
                 <p className="todo-list-subtitle">{currentHeader.subtitle}</p>
               )}
@@ -786,6 +991,27 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           </div>
 
           <div className="todo-main-header-actions">
+            {activeCustomList && renamingListId !== activeCustomList.id && (
+              <>
+                <button
+                  id="btn-header-rename-list"
+                  type="button"
+                  className="header-list-btn"
+                  onClick={() => startRenameList(activeCustomList)}
+                >
+                  <Edit16Regular /> 重命名
+                </button>
+                <button
+                  id="btn-header-delete-list"
+                  type="button"
+                  className="header-list-btn danger"
+                  onClick={() => startDeleteList(activeCustomList)}
+                >
+                  <Delete16Regular /> 删除分组
+                </button>
+              </>
+            )}
+
             <div className="theme-picker-row" aria-label="切换背景主题">
               {THEME_PALETTES.map((p) => (
                 <button
@@ -807,9 +1033,9 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
         <section className="todo-task-scroll" aria-label="任务列表">
           {activeTasks.length === 0 && completedTasks.length === 0 ? (
             <div className="empty-state-hint">
-              <h2>专注于你的一天</h2>
+              <h2>「{currentHeader.title}」目前是空的</h2>
               <p>
-                在下方输入任务，试试直接输入「买牛奶 明天下午2点」或「Submit report tomorrow 2PM」，系统会自动识别截止日期与推送提醒，并即时同步到所有设备。
+                在下方输入任务，支持直接写「买牛奶 明天下午2点」或「Submit report tomorrow 2PM」，自动识别截止日期与推送提醒并即时同步。
               </p>
             </div>
           ) : (
@@ -834,7 +1060,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           )}
         </section>
 
-        {/* Bottom-Pinned Add Task Dock with Live Smart Date/Reminder Recognition */}
+        {/* Bottom-Pinned Add Task Dock */}
         <div className="add-task-dock">
           {parsedInput && (
             <div id="nlp-preview-bar" className="nlp-preview-bar">
@@ -888,7 +1114,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
         </div>
       </main>
 
-      {/* Right Task Detail Drawer with Explicit ✓ Confirm & Ctrl+V Attachments */}
+      {/* Right Task Detail Drawer */}
       {selectedTask && (
         <TaskDetailDrawer
           task={selectedTask}
@@ -911,6 +1137,82 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           onClose={() => setSelectedTaskId(null)}
         />
       )}
+
+      {/* Strict 3-Step Confirmation Dialog for Deleting a Group & All Its Tasks */}
+      <Dialog
+        open={deleteListFlow !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open) setDeleteListFlow(null);
+        }}
+      >
+        <DialogSurface>
+          {deleteListFlow && (
+            <DialogBody>
+              <DialogTitle>
+                删除分组「{deleteListFlow.list.title}」（第 {deleteListFlow.step} / 3 次确认）
+              </DialogTitle>
+              <DialogContent>
+                <div className="delete-step-badge">安全确认进度：{deleteListFlow.step} / 3</div>
+                {deleteListFlow.step === 1 && (
+                  <p style={{ margin: 0, lineHeight: 1.6 }}>
+                    确定要删除分组 <strong>「{deleteListFlow.list.title}」</strong> 吗？
+                    该分组下当前共有 <strong>{deleteTargetTaskCount}</strong> 条任务。
+                  </p>
+                )}
+                {deleteListFlow.step === 2 && (
+                  <p style={{ margin: 0, lineHeight: 1.6 }}>
+                    ⚠️ <strong>二次确认</strong>：删除分组后，分组{' '}
+                    <strong>「{deleteListFlow.list.title}」</strong> 及其内的全部{' '}
+                    <strong>{deleteTargetTaskCount}</strong> 条任务将被一并移除，并同步删除所有已登录设备上的数据。
+                  </p>
+                )}
+                {deleteListFlow.step === 3 && (
+                  <p style={{ margin: 0, lineHeight: 1.6, color: '#a4262c' }}>
+                    🚨 <strong>最终确认（不可撤销）</strong>：点击下方红色按钮后，将立即彻底删除分组{' '}
+                    <strong>「{deleteListFlow.list.title}」</strong> 及其全部{' '}
+                    <strong>{deleteTargetTaskCount}</strong> 条任务！
+                  </p>
+                )}
+              </DialogContent>
+              <DialogActions>
+                <Button
+                  id="btn-delete-list-cancel"
+                  appearance="secondary"
+                  onClick={() => setDeleteListFlow(null)}
+                >
+                  取消
+                </Button>
+                {deleteListFlow.step < 3 ? (
+                  <Button
+                    id="btn-delete-list-next"
+                    appearance="primary"
+                    onClick={() =>
+                      setDeleteListFlow((prev) =>
+                        prev
+                          ? { ...prev, step: (prev.step + 1) as 1 | 2 | 3 }
+                          : null,
+                      )
+                    }
+                  >
+                    {deleteListFlow.step === 1
+                      ? '继续（第 1/3 次确认）'
+                      : '我已知晓，继续（第 2/3 次确认）'}
+                  </Button>
+                ) : (
+                  <Button
+                    id="btn-delete-list-confirm"
+                    className="danger-solid-btn"
+                    appearance="primary"
+                    onClick={() => void handleExecuteDeleteList()}
+                  >
+                    确认彻底删除（第 3/3 次确认）
+                  </Button>
+                )}
+              </DialogActions>
+            </DialogBody>
+          )}
+        </DialogSurface>
+      </Dialog>
 
       {/* Account & Notification Settings Dialog */}
       <Dialog open={syncDialogOpen} onOpenChange={(_, data) => setSyncDialogOpen(data.open)}>

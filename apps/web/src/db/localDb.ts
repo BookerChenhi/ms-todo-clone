@@ -54,6 +54,30 @@ export function defaultTasksListId(userId: string): string {
   return `list-tasks-${userId}`;
 }
 
+export const LOCAL_SYNC_EPOCH = 'v7-work-clean';
+
+export async function ensureCleanSyncEpoch(
+  db: TodoLocalDatabase,
+  userId: string,
+): Promise<void> {
+  const key = `ms_todo_sync_epoch_${userId}`;
+  if (localStorage.getItem(key) === LOCAL_SYNC_EPOCH) {
+    return;
+  }
+  await db.transaction(
+    'rw',
+    [db.listGroups, db.taskLists, db.tasks, db.meta, db.dirty],
+    async () => {
+      await db.listGroups.clear();
+      await db.taskLists.clear();
+      await db.tasks.clear();
+      await db.meta.clear();
+      await db.dirty.clear();
+    },
+  );
+  localStorage.setItem(key, LOCAL_SYNC_EPOCH);
+}
+
 export async function markEntityDirty(
   db: TodoLocalDatabase,
   kind: DirtyRecord['kind'],
@@ -65,6 +89,22 @@ export async function markEntityDirty(
     entityId,
     markedAt: new Date().toISOString(),
   });
+}
+
+export async function markEntitiesDirty(
+  db: TodoLocalDatabase,
+  entries: Array<{ kind: DirtyRecord['kind']; entityId: string }>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  const now = new Date().toISOString();
+  await db.dirty.bulkPut(
+    entries.map((e) => ({
+      key: `${e.kind}:${e.entityId}`,
+      kind: e.kind,
+      entityId: e.entityId,
+      markedAt: now,
+    })),
+  );
 }
 
 export async function ensureUserDefaultList(

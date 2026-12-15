@@ -115,6 +115,16 @@ authRoutes.post('/register', async (c) => {
       .run();
   }
 
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO task_lists (
+         id, user_id, title, icon, theme_color, group_id, is_system_default,
+         apple_calendar_id, sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, 'Work', 'list', 'linear-gradient(180deg, #4E6BA6 0%, #5F7DB8 100%)', NULL, 0, NULL, 1, ?, ?, NULL)`,
+    )
+    .bind(`list-work-${userId}`, userId, now, now)
+    .run();
+
   const token = await createSession(db, userId);
 
   return c.json(
