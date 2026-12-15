@@ -1080,10 +1080,10 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               <button
                 type="button"
                 className="nlp-pill nlp-pill-dismiss"
-                title="忽略自动识别，按原文字保存"
+                title="忽略自动识别，不自动设置日期与提醒"
                 onClick={() => setNlpDismissedFor(newTaskTitle)}
               >
-                × 保留原文
+                × 不设日期提醒
               </button>
             </div>
           )}
@@ -1094,7 +1094,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               id="input-add-task"
               className="add-task-input"
               type="text"
-              placeholder="添加任务（支持自动识别如 tomorrow 2PM / 明天下午3点），回车保存并自动同步"
+              placeholder="添加任务（支持识别 12/17、5天后、16PM、明天早上、30分钟后，原文保留），回车保存"
               value={newTaskTitle}
               onChange={(e) => {
                 setNewTaskTitle(e.target.value);
