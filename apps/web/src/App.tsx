@@ -51,7 +51,7 @@ import {
 } from './auth/authClient';
 import { AuthScreen } from './components/AuthScreen';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
-import { ensureUserDefaultList, getUserDb } from './db/localDb';
+import { ensureUserDefaultList, getUserDb, markEntityDirty } from './db/localDb';
 import {
   checkDueReminders,
   getNotificationPermission,
@@ -222,7 +222,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           setLastSyncedAt(result.serverTime);
           setSyncState('idle');
           if (!options?.silent) {
-            showToast(`同步完成（已合并 ${result.updatedCount} 条记录）`);
+            showToast(`同步完成（${result.durationMs}ms，更新 ${result.updatedCount} 条）`);
           }
         } catch (err) {
           if (err instanceof AuthExpiredError) {
@@ -435,6 +435,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     };
 
     await db.tasks.put(task);
+    await markEntityDirty(db, 'task', task.id);
     setNewTaskTitle('');
     setNlpDismissedFor(null);
     triggerImmediateSync();
@@ -458,6 +459,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
       updatedAt: now,
       deletedAt: null,
     });
+    await markEntityDirty(db, 'list', id);
     setNewListTitle('');
     setActiveView({ kind: 'list', listId: id });
     setSidebarOpen(false);
@@ -485,6 +487,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
       myDayDate: nextMyDayDate,
       updatedAt: new Date().toISOString(),
     });
+    await markEntityDirty(db, 'task', task.id);
     triggerImmediateSync();
   }
 
@@ -894,10 +897,12 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           onEnsureSyncedBeforeUpload={() => performSync({ silent: true })}
           onSilentCommit={async (updated) => {
             await db.tasks.put(updated);
+            await markEntityDirty(db, 'task', updated.id);
             triggerImmediateSync();
           }}
           onSaveAndClose={async (updated) => {
             await db.tasks.put(updated);
+            await markEntityDirty(db, 'task', updated.id);
             setSelectedTaskId(null);
             showToast('✓ 已保存并同步');
             triggerImmediateSync();

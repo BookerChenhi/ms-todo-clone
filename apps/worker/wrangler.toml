@@ -15,7 +15,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "ms-todo-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "98113c80-bbe8-4b7e-ad9d-4f711ad5976a"
 migrations_dir = "migrations"
 
 # Set a personal sync token in Cloudflare before deploying:

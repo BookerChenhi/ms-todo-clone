@@ -139,104 +139,21 @@ function rowToTask(row: TaskRow, steps: TaskStep[]): Task {
   };
 }
 
-export async function loadAllGroups(
-  db: D1Database,
-  userId: string,
-  since: string | null,
-): Promise<ListGroup[]> {
-  const stmt = since
-    ? db
-        .prepare('SELECT * FROM list_groups WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
-        .bind(userId, since)
-    : db
-        .prepare('SELECT * FROM list_groups WHERE user_id = ? ORDER BY sort_order ASC')
-        .bind(userId);
-  const { results } = await stmt.all<GroupRow>();
-  return results.map(rowToGroup);
-}
+const BATCH_CHUNK_SIZE = 50;
 
-export async function loadAllLists(
-  db: D1Database,
-  userId: string,
-  since: string | null,
-): Promise<TaskList[]> {
-  const stmt = since
-    ? db
-        .prepare('SELECT * FROM task_lists WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
-        .bind(userId, since)
-    : db
-        .prepare('SELECT * FROM task_lists WHERE user_id = ? ORDER BY sort_order ASC')
-        .bind(userId);
-  const { results } = await stmt.all<ListRow>();
-  return results.map(rowToList);
-}
-
-export async function loadAllTasks(
-  db: D1Database,
-  userId: string,
-  since: string | null,
-): Promise<Task[]> {
-  const taskStmt = since
-    ? db
-        .prepare('SELECT * FROM tasks WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
-        .bind(userId, since)
-    : db
-        .prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY sort_order ASC')
-        .bind(userId);
-  const { results: taskRows } = await taskStmt.all<TaskRow>();
-
-  const { results: stepRows } = await db
-    .prepare('SELECT * FROM task_steps WHERE user_id = ? ORDER BY sort_order ASC')
-    .bind(userId)
-    .all<StepRow>();
-
-  const stepsByTask = new Map<string, TaskStep[]>();
-  for (const row of stepRows) {
-    const list = stepsByTask.get(row.task_id) ?? [];
-    list.push(rowToStep(row));
-    stepsByTask.set(row.task_id, list);
+export async function runD1Batch(db: D1Database, stmts: D1PreparedStatement[]): Promise<void> {
+  if (stmts.length === 0) return;
+  for (let i = 0; i < stmts.length; i += BATCH_CHUNK_SIZE) {
+    await db.batch(stmts.slice(i, i + BATCH_CHUNK_SIZE));
   }
-
-  const attachmentsByTask = new Map<string, NonNullable<Task['attachments']>>();
-  try {
-    const { results: attRows } = await db
-      .prepare(
-        `SELECT id, task_id, file_name, mime_type, size_bytes, created_at, updated_at, deleted_at
-         FROM task_attachments WHERE user_id = ? ORDER BY created_at ASC`,
-      )
-      .bind(userId)
-      .all<AttachmentMetaRow>();
-
-    for (const row of attRows) {
-      const list = attachmentsByTask.get(row.task_id) ?? [];
-      list.push({
-        id: row.id,
-        taskId: row.task_id,
-        fileName: row.file_name,
-        mimeType: row.mime_type,
-        sizeBytes: row.size_bytes,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        deletedAt: row.deleted_at,
-      });
-      attachmentsByTask.set(row.task_id, list);
-    }
-  } catch {
-    // Graceful fallback if 0003_attachments.sql has not been applied yet
-  }
-
-  return taskRows.map((row) => ({
-    ...rowToTask(row, stepsByTask.get(row.id) ?? []),
-    attachments: attachmentsByTask.get(row.id) ?? [],
-  }));
 }
 
-export async function upsertGroup(
+export function buildUpsertGroupStmt(
   db: D1Database,
   userId: string,
   group: ListGroup,
-): Promise<void> {
-  await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `INSERT INTO list_groups (id, user_id, title, sort_order, is_expanded, created_at, updated_at, deleted_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -258,16 +175,15 @@ export async function upsertGroup(
       group.createdAt,
       group.updatedAt,
       group.deletedAt,
-    )
-    .run();
+    );
 }
 
-export async function upsertList(
+export function buildUpsertListStmt(
   db: D1Database,
   userId: string,
   list: TaskList,
-): Promise<void> {
-  await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `INSERT INTO task_lists (
          id, user_id, title, icon, theme_color, group_id, is_system_default, sort_order, created_at, updated_at, deleted_at
@@ -295,82 +211,201 @@ export async function upsertList(
       list.createdAt,
       list.updatedAt,
       list.deletedAt,
-    )
-    .run();
+    );
 }
 
-export async function upsertTask(db: D1Database, userId: string, task: Task): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO tasks (
-         id, user_id, list_id, title, notes, is_completed, completed_at, is_important,
-         my_day_date, due_date, due_has_time, reminder_at, recurrence_json,
-         sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         list_id = excluded.list_id,
-         title = excluded.title,
-         notes = excluded.notes,
-         is_completed = excluded.is_completed,
-         completed_at = excluded.completed_at,
-         is_important = excluded.is_important,
-         my_day_date = excluded.my_day_date,
-         due_date = excluded.due_date,
-         due_has_time = excluded.due_has_time,
-         reminder_at = excluded.reminder_at,
-         recurrence_json = excluded.recurrence_json,
-         sort_order = excluded.sort_order,
-         updated_at = excluded.updated_at,
-         deleted_at = excluded.deleted_at
-       WHERE tasks.user_id = excluded.user_id
-         AND excluded.updated_at >= tasks.updated_at`,
-    )
-    .bind(
-      task.id,
-      userId,
-      task.listId,
-      task.title,
-      task.notes,
-      task.isCompleted ? 1 : 0,
-      task.completedAt,
-      task.isImportant ? 1 : 0,
-      task.myDayDate,
-      task.dueDate,
-      task.dueHasTime ? 1 : 0,
-      task.reminderAt,
-      task.recurrence ? JSON.stringify(task.recurrence) : null,
-      task.sortOrder,
-      task.createdAt,
-      task.updatedAt,
-      task.deletedAt,
-    )
-    .run();
-
-  for (const step of task.steps) {
-    await db
+export function buildUpsertTaskStmts(
+  db: D1Database,
+  userId: string,
+  task: Task,
+): D1PreparedStatement[] {
+  const stmts: D1PreparedStatement[] = [
+    db
       .prepare(
-        `INSERT INTO task_steps (id, user_id, task_id, title, is_completed, sort_order, created_at, updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO tasks (
+           id, user_id, list_id, title, notes, is_completed, completed_at, is_important,
+           my_day_date, due_date, due_has_time, reminder_at, recurrence_json,
+           sort_order, created_at, updated_at, deleted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           list_id = excluded.list_id,
            title = excluded.title,
+           notes = excluded.notes,
            is_completed = excluded.is_completed,
+           completed_at = excluded.completed_at,
+           is_important = excluded.is_important,
+           my_day_date = excluded.my_day_date,
+           due_date = excluded.due_date,
+           due_has_time = excluded.due_has_time,
+           reminder_at = excluded.reminder_at,
+           recurrence_json = excluded.recurrence_json,
            sort_order = excluded.sort_order,
            updated_at = excluded.updated_at,
            deleted_at = excluded.deleted_at
-         WHERE task_steps.user_id = excluded.user_id
-           AND excluded.updated_at >= task_steps.updated_at`,
+         WHERE tasks.user_id = excluded.user_id
+           AND excluded.updated_at >= tasks.updated_at`,
       )
       .bind(
-        step.id,
-        userId,
         task.id,
-        step.title,
-        step.isCompleted ? 1 : 0,
-        step.sortOrder,
-        step.createdAt,
-        step.updatedAt,
-        step.deletedAt,
-      )
-      .run();
+        userId,
+        task.listId,
+        task.title,
+        task.notes,
+        task.isCompleted ? 1 : 0,
+        task.completedAt,
+        task.isImportant ? 1 : 0,
+        task.myDayDate,
+        task.dueDate,
+        task.dueHasTime ? 1 : 0,
+        task.reminderAt,
+        task.recurrence ? JSON.stringify(task.recurrence) : null,
+        task.sortOrder,
+        task.createdAt,
+        task.updatedAt,
+        task.deletedAt,
+      ),
+  ];
+
+  for (const step of task.steps) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO task_steps (id, user_id, task_id, title, is_completed, sort_order, created_at, updated_at, deleted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             title = excluded.title,
+             is_completed = excluded.is_completed,
+             sort_order = excluded.sort_order,
+             updated_at = excluded.updated_at,
+             deleted_at = excluded.deleted_at
+           WHERE task_steps.user_id = excluded.user_id
+             AND excluded.updated_at >= task_steps.updated_at`,
+        )
+        .bind(
+          step.id,
+          userId,
+          task.id,
+          step.title,
+          step.isCompleted ? 1 : 0,
+          step.sortOrder,
+          step.createdAt,
+          step.updatedAt,
+          step.deletedAt,
+        ),
+    );
   }
+
+  return stmts;
+}
+
+export async function loadAllLists(
+  db: D1Database,
+  userId: string,
+  since: string | null,
+): Promise<TaskList[]> {
+  const stmt = since
+    ? db
+        .prepare('SELECT * FROM task_lists WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM task_lists WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
+  const { results } = await stmt.all<ListRow>();
+  return results.map(rowToList);
+}
+
+/**
+ * Loads groups, lists, and tasks (with steps & attachment metadata) in at most 2 D1 batch round-trips
+ * (and just 1 round-trip when no tasks changed since `since`).
+ */
+export async function loadDeltaSnapshot(
+  db: D1Database,
+  userId: string,
+  since: string | null,
+): Promise<{ groups: ListGroup[]; lists: TaskList[]; tasks: Task[] }> {
+  const groupsStmt = since
+    ? db
+        .prepare('SELECT * FROM list_groups WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM list_groups WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
+
+  const listsStmt = since
+    ? db
+        .prepare('SELECT * FROM task_lists WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM task_lists WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
+
+  const tasksStmt = since
+    ? db
+        .prepare('SELECT * FROM tasks WHERE user_id = ? AND updated_at > ? ORDER BY sort_order ASC')
+        .bind(userId, since)
+    : db
+        .prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY sort_order ASC')
+        .bind(userId);
+
+  const [groupsRes, listsRes, tasksRes] = await db.batch([groupsStmt, listsStmt, tasksStmt]);
+
+  const groups = ((groupsRes?.results ?? []) as unknown as GroupRow[]).map(rowToGroup);
+  const lists = ((listsRes?.results ?? []) as unknown as ListRow[]).map(rowToList);
+  const taskRows = (tasksRes?.results ?? []) as unknown as TaskRow[];
+
+  if (taskRows.length === 0) {
+    return { groups, lists, tasks: [] };
+  }
+
+  // Only fetch steps & attachments when tasks were actually returned
+  const stepsByTask = new Map<string, TaskStep[]>();
+  const attachmentsByTask = new Map<string, NonNullable<Task['attachments']>>();
+
+  const stepsStmt = db
+    .prepare('SELECT * FROM task_steps WHERE user_id = ? ORDER BY sort_order ASC')
+    .bind(userId);
+  const attStmt = db
+    .prepare(
+      `SELECT id, task_id, file_name, mime_type, size_bytes, created_at, updated_at, deleted_at
+       FROM task_attachments WHERE user_id = ? ORDER BY created_at ASC`,
+    )
+    .bind(userId);
+
+  try {
+    const [stepsRes, attRes] = await db.batch([stepsStmt, attStmt]);
+    for (const row of (stepsRes?.results ?? []) as unknown as StepRow[]) {
+      const list = stepsByTask.get(row.task_id) ?? [];
+      list.push(rowToStep(row));
+      stepsByTask.set(row.task_id, list);
+    }
+    for (const row of (attRes?.results ?? []) as unknown as AttachmentMetaRow[]) {
+      const list = attachmentsByTask.get(row.task_id) ?? [];
+      list.push({
+        id: row.id,
+        taskId: row.task_id,
+        fileName: row.file_name,
+        mimeType: row.mime_type,
+        sizeBytes: row.size_bytes,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        deletedAt: row.deleted_at,
+      });
+      attachmentsByTask.set(row.task_id, list);
+    }
+  } catch {
+    // Fallback if task_attachments does not exist yet
+    const { results: stepRows } = await stepsStmt.all<StepRow>();
+    for (const row of stepRows) {
+      const list = stepsByTask.get(row.task_id) ?? [];
+      list.push(rowToStep(row));
+      stepsByTask.set(row.task_id, list);
+    }
+  }
+
+  const tasks = taskRows.map((row) => ({
+    ...rowToTask(row, stepsByTask.get(row.id) ?? []),
+    attachments: attachmentsByTask.get(row.id) ?? [],
+  }));
+
+  return { groups, lists, tasks };
 }

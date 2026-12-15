@@ -6,11 +6,20 @@ export interface SyncMetaRecord {
   value: string;
 }
 
+export interface DirtyRecord {
+  /** Composite key: "<kind>:<entityId>" */
+  key: string;
+  kind: 'group' | 'list' | 'task';
+  entityId: string;
+  markedAt: string;
+}
+
 export class TodoLocalDatabase extends Dexie {
   listGroups!: Table<ListGroup, string>;
   taskLists!: Table<TaskList, string>;
   tasks!: Table<Task, string>;
   meta!: Table<SyncMetaRecord, string>;
+  dirty!: Table<DirtyRecord, string>;
 
   constructor(userId: string) {
     super(`ms-todo-clone-db-${userId}`);
@@ -19,6 +28,13 @@ export class TodoLocalDatabase extends Dexie {
       taskLists: 'id, groupId, sortOrder, updatedAt',
       tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
       meta: 'key',
+    });
+    this.version(2).stores({
+      listGroups: 'id, sortOrder, updatedAt',
+      taskLists: 'id, groupId, sortOrder, updatedAt',
+      tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
+      meta: 'key',
+      dirty: 'key, kind, markedAt',
     });
   }
 }
@@ -36,6 +52,19 @@ export function getUserDb(userId: string): TodoLocalDatabase {
 
 export function defaultTasksListId(userId: string): string {
   return `list-tasks-${userId}`;
+}
+
+export async function markEntityDirty(
+  db: TodoLocalDatabase,
+  kind: DirtyRecord['kind'],
+  entityId: string,
+): Promise<void> {
+  await db.dirty.put({
+    key: `${kind}:${entityId}`,
+    kind,
+    entityId,
+    markedAt: new Date().toISOString(),
+  });
 }
 
 export async function ensureUserDefaultList(
