@@ -361,6 +361,7 @@ export function TaskDetailDrawer({
               <input
                 id="input-detail-title"
                 className="detail-title-input"
+                autoComplete="off"
                 value={draft.title}
                 onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
               />
@@ -392,11 +393,12 @@ export function TaskDetailDrawer({
                     </span>
                   </div>
                 ))}
-              <form onSubmit={handleAddStep}>
+              <form autoComplete="off" onSubmit={handleAddStep}>
                 <Input
                   id="input-add-step"
                   size="small"
                   appearance="underline"
+                  autoComplete="off"
                   contentBefore={<Add20Regular />}
                   placeholder="添加步骤"
                   value={newStepTitle}

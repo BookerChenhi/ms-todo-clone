@@ -280,7 +280,14 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     const onOnline = () => {
       void performSync({ silent: true });
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        void performSync({ silent: false });
+      }
+    };
     window.addEventListener('online', onOnline);
+    window.addEventListener('keydown', onKeyDown);
 
     const intervalId = window.setInterval(() => {
       if (navigator.onLine) {
@@ -290,6 +297,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
 
     return () => {
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('keydown', onKeyDown);
       window.clearInterval(intervalId);
     };
   }, [db, session.user.id, performSync]);
@@ -429,8 +437,8 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     }
   }
 
-  async function handleAddTask(e: FormEvent) {
-    e.preventDefault();
+  async function handleAddTask(e?: FormEvent) {
+    if (e) e.preventDefault();
     const raw = newTaskTitle.trim();
     if (!raw) return;
 
@@ -480,8 +488,8 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     triggerImmediateSync();
   }
 
-  async function handleAddList(e: FormEvent) {
-    e.preventDefault();
+  async function handleAddList(e?: FormEvent) {
+    if (e) e.preventDefault();
     const title = newListTitle.trim();
     if (!title) return;
     const now = new Date().toISOString();
@@ -772,7 +780,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           </div>
 
           <Tooltip
-            content="立即同步（每次新增/修改/结束任务、打开及每30分钟都会自动同步）"
+            content="立即同步（快捷键 Ctrl+R；新增/修改/结束任务、打开及每30分钟也会自动同步）"
             relationship="label"
           >
             <Button
@@ -790,6 +798,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           <Input
             id="input-search-tasks"
             size="small"
+            autoComplete="off"
             contentBefore={<Search16Regular />}
             placeholder="搜索"
             value={searchQuery}
@@ -891,18 +900,25 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           })}
         </nav>
 
-        <form className="new-list-form" onSubmit={(e) => void handleAddList(e)}>
+        <div className="new-list-form">
           <Input
             id="input-new-list"
             size="small"
             appearance="underline"
+            autoComplete="off"
             contentBefore={<Add20Regular />}
             placeholder="新建分组"
             value={newListTitle}
             onChange={(_, data) => setNewListTitle(data.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleAddList();
+              }
+            }}
             style={{ flex: 1 }}
           />
-        </form>
+        </div>
 
         <div className="sidebar-footer">
           <Button
@@ -941,11 +957,13 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               {activeCustomList && renamingListId === activeCustomList.id ? (
                 <form
                   className="header-rename-form"
+                  autoComplete="off"
                   onSubmit={(e) => void handleCommitRenameList(e)}
                 >
                   <input
                     id="input-rename-list"
                     className="header-rename-input"
+                    autoComplete="off"
                     value={renamingTitle}
                     autoFocus
                     onChange={(e) => setRenamingTitle(e.target.value)}
@@ -1088,12 +1106,16 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             </div>
           )}
 
-          <form className="add-task-box" onSubmit={(e) => void handleAddTask(e)}>
+          <div className="add-task-box">
             <Add20Regular color="#2564CF" />
             <input
               id="input-add-task"
               className="add-task-input"
               type="text"
+              autoComplete="off"
+              aria-autocomplete="none"
+              autoCorrect="off"
+              spellCheck={false}
               placeholder="添加任务（支持识别 12/17、5天后、16PM、明天早上、30分钟后，原文保留），回车保存"
               value={newTaskTitle}
               onChange={(e) => {
@@ -1102,15 +1124,26 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   setNlpDismissedFor(null);
                 }
               }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleAddTask();
+                }
+              }}
             />
             {newTaskTitle.trim() && (
               <div className="add-task-tools">
-                <Button type="submit" appearance="primary" size="small">
+                <Button
+                  type="button"
+                  appearance="primary"
+                  size="small"
+                  onClick={() => void handleAddTask()}
+                >
                   添加
                 </Button>
               </div>
             )}
-          </form>
+          </div>
         </div>
       </main>
 
