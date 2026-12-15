@@ -164,6 +164,17 @@ export async function loadAllLists(
   return results.map(rowToList);
 }
 
+interface AttachmentMetaRow {
+  id: string;
+  task_id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
 export async function loadAllTasks(
   db: D1Database,
   userId: string,
@@ -190,7 +201,38 @@ export async function loadAllTasks(
     stepsByTask.set(row.task_id, list);
   }
 
-  return taskRows.map((row) => rowToTask(row, stepsByTask.get(row.id) ?? []));
+  const attachmentsByTask = new Map<string, NonNullable<Task['attachments']>>();
+  try {
+    const { results: attRows } = await db
+      .prepare(
+        `SELECT id, task_id, file_name, mime_type, size_bytes, created_at, updated_at, deleted_at
+         FROM task_attachments WHERE user_id = ? ORDER BY created_at ASC`,
+      )
+      .bind(userId)
+      .all<AttachmentMetaRow>();
+
+    for (const row of attRows) {
+      const list = attachmentsByTask.get(row.task_id) ?? [];
+      list.push({
+        id: row.id,
+        taskId: row.task_id,
+        fileName: row.file_name,
+        mimeType: row.mime_type,
+        sizeBytes: row.size_bytes,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        deletedAt: row.deleted_at,
+      });
+      attachmentsByTask.set(row.task_id, list);
+    }
+  } catch {
+    // Graceful fallback if 0003_attachments.sql has not been applied yet
+  }
+
+  return taskRows.map((row) => ({
+    ...rowToTask(row, stepsByTask.get(row.id) ?? []),
+    attachments: attachmentsByTask.get(row.id) ?? [],
+  }));
 }
 
 export async function upsertGroup(

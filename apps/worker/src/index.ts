@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { requireBridgeUser, requireUserSession, type AppBindings } from './auth.js';
+import { attachmentRoutes } from './routes/attachments.js';
 import { authRoutes } from './routes/auth.js';
 import { bridgeRoutes } from './routes/bridge.js';
 import { syncRoutes } from './routes/sync.js';
@@ -14,6 +15,7 @@ app.get('/api/health', (c) => {
     ok: true,
     service: 'ms-todo-clone-worker',
     authMode: 'multi-user',
+    attachments: true,
     env: c.env.APP_ENV ?? 'development',
     timestamp: new Date().toISOString(),
   });
@@ -22,9 +24,12 @@ app.get('/api/health', (c) => {
 app.route('/api/auth', authRoutes);
 
 app.use('/api/sync/*', requireUserSession);
+app.use('/api/attachments', requireUserSession);
+app.use('/api/attachments/*', requireUserSession);
 app.use('/api/bridge/*', requireBridgeUser);
 
 app.route('/api/sync', syncRoutes);
+app.route('/api/attachments', attachmentRoutes);
 app.route('/api/bridge', bridgeRoutes);
 
 app.all('*', (c) => {

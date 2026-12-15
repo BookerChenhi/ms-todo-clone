@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import {
   applePriorityToImportant,
+  applyDueDateMyDayRule,
+  getLocalTodayIsoDate,
   isIncomingNewer,
   mergeAppleReminderIntoTask,
   taskToAppleReminderPayload,
@@ -105,6 +107,8 @@ bridgeRoutes.post('/reminders/sync', async (c) => {
   let tasksCreated = 0;
   let tasksUpdated = 0;
 
+  const todayIso = getLocalTodayIsoDate();
+
   for (const incoming of body.reminders ?? []) {
     seenAppleIds.add(incoming.appleReminderId);
     const targetList = listByAppleId.get(incoming.appleCalendarId);
@@ -121,7 +125,7 @@ bridgeRoutes.post('/reminders/sync', async (c) => {
         isCompleted: incoming.isCompleted,
         completedAt: incoming.completedAt,
         isImportant: applePriorityToImportant(incoming.priority ?? 0),
-        myDayDate: null,
+        myDayDate: applyDueDateMyDayRule(null, incoming.dueDate, null, todayIso),
         dueDate: incoming.dueDate,
         dueHasTime: incoming.dueHasTime,
         reminderAt: null,
@@ -138,7 +142,16 @@ bridgeRoutes.post('/reminders/sync', async (c) => {
       existingTasks.push(createdTask);
       tasksCreated += 1;
     } else if (isIncomingNewer(existing.updatedAt, incoming.updatedAt)) {
-      const merged = mergeAppleReminderIntoTask(existing, incoming, targetListId);
+      const mergedBase = mergeAppleReminderIntoTask(existing, incoming, targetListId);
+      const merged: Task = {
+        ...mergedBase,
+        myDayDate: applyDueDateMyDayRule(
+          existing.dueDate,
+          mergedBase.dueDate,
+          mergedBase.myDayDate,
+          todayIso,
+        ),
+      };
       await upsertTask(db, user.id, merged);
       taskByAppleId.set(incoming.appleReminderId, merged);
       tasksUpdated += 1;

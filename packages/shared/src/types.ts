@@ -43,6 +43,17 @@ export interface TaskStep {
   deletedAt: string | null;
 }
 
+export interface TaskAttachmentMeta {
+  id: string;
+  taskId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
 export interface Task {
   id: string;
   listId: string;
@@ -55,9 +66,11 @@ export interface Task {
   myDayDate: string | null;
   dueDate: string | null;
   dueHasTime: boolean;
+  /** ISO-8601 timestamp for push notification reminder */
   reminderAt: string | null;
   recurrence: RecurrenceRule | null;
   steps: TaskStep[];
+  attachments?: TaskAttachmentMeta[];
   /** Native EventKit EKReminder calendarItemIdentifier / externalIdentifier */
   appleReminderId: string | null;
   sortOrder: number;
@@ -78,6 +91,7 @@ export interface SyncDeltaResponse {
   lists: TaskList[];
   groups: ListGroup[];
   tasks: Task[];
+  attachments?: TaskAttachmentMeta[];
 }
 
 /** Normalized payload sent by iOS Scriptable / Shortcuts EventKit bridge */

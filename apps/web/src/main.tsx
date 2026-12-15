@@ -52,7 +52,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <FluentProvider theme={webLightTheme}>
+      <FluentProvider theme={webLightTheme} style={{ height: '100%', width: '100%' }}>
         <App />
       </FluentProvider>
     </AppErrorBoundary>
