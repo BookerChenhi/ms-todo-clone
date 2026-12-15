@@ -42,7 +42,6 @@ syncRoutes.post('/delta', async (c) => {
       themeColor: '#2564CF',
       groupId: null,
       isSystemDefault: true,
-      appleCalendarId: null,
       sortOrder: 0,
       createdAt: now,
       updatedAt: now,

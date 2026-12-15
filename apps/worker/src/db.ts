@@ -19,7 +19,6 @@ interface ListRow {
   theme_color: string;
   group_id: string | null;
   is_system_default: number;
-  apple_calendar_id: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -40,7 +39,6 @@ interface TaskRow {
   due_has_time: number;
   reminder_at: string | null;
   recurrence_json: string | null;
-  apple_reminder_id: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -54,6 +52,17 @@ interface StepRow {
   title: string;
   is_completed: number;
   sort_order: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+interface AttachmentMetaRow {
+  id: string;
+  task_id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -79,7 +88,6 @@ function rowToList(row: ListRow): TaskList {
     themeColor: row.theme_color,
     groupId: row.group_id,
     isSystemDefault: Boolean(row.is_system_default),
-    appleCalendarId: row.apple_calendar_id,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -124,7 +132,6 @@ function rowToTask(row: TaskRow, steps: TaskStep[]): Task {
     reminderAt: row.reminder_at,
     recurrence,
     steps,
-    appleReminderId: row.apple_reminder_id,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -162,17 +169,6 @@ export async function loadAllLists(
         .bind(userId);
   const { results } = await stmt.all<ListRow>();
   return results.map(rowToList);
-}
-
-interface AttachmentMetaRow {
-  id: string;
-  task_id: string;
-  file_name: string;
-  mime_type: string;
-  size_bytes: number;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
 }
 
 export async function loadAllTasks(
@@ -274,14 +270,13 @@ export async function upsertList(
   await db
     .prepare(
       `INSERT INTO task_lists (
-         id, user_id, title, icon, theme_color, group_id, is_system_default, apple_calendar_id, sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         id, user_id, title, icon, theme_color, group_id, is_system_default, sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title,
          icon = excluded.icon,
          theme_color = excluded.theme_color,
          group_id = excluded.group_id,
-         apple_calendar_id = COALESCE(excluded.apple_calendar_id, task_lists.apple_calendar_id),
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
@@ -296,7 +291,6 @@ export async function upsertList(
       list.themeColor,
       list.groupId,
       list.isSystemDefault ? 1 : 0,
-      list.appleCalendarId,
       list.sortOrder,
       list.createdAt,
       list.updatedAt,
@@ -311,8 +305,8 @@ export async function upsertTask(db: D1Database, userId: string, task: Task): Pr
       `INSERT INTO tasks (
          id, user_id, list_id, title, notes, is_completed, completed_at, is_important,
          my_day_date, due_date, due_has_time, reminder_at, recurrence_json,
-         apple_reminder_id, sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          list_id = excluded.list_id,
          title = excluded.title,
@@ -325,7 +319,6 @@ export async function upsertTask(db: D1Database, userId: string, task: Task): Pr
          due_has_time = excluded.due_has_time,
          reminder_at = excluded.reminder_at,
          recurrence_json = excluded.recurrence_json,
-         apple_reminder_id = COALESCE(excluded.apple_reminder_id, tasks.apple_reminder_id),
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
@@ -346,7 +339,6 @@ export async function upsertTask(db: D1Database, userId: string, task: Task): Pr
       task.dueHasTime ? 1 : 0,
       task.reminderAt,
       task.recurrence ? JSON.stringify(task.recurrence) : null,
-      task.appleReminderId,
       task.sortOrder,
       task.createdAt,
       task.updatedAt,

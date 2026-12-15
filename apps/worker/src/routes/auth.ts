@@ -11,7 +11,6 @@ interface DbUserFull {
   username: string;
   display_name: string;
   password_hash: string;
-  bridge_token: string;
   created_at: string;
 }
 
@@ -81,7 +80,7 @@ authRoutes.post('/register', async (c) => {
 
   const userId = `usr_${crypto.randomUUID()}`;
   const passwordHash = await hashPassword(password);
-  const bridgeToken = `todo_bridge_${generateRandomToken(24)}`;
+  const internalTokenPlaceholder = `unused_${generateRandomToken(16)}`;
   const now = new Date().toISOString();
 
   await db
@@ -89,18 +88,16 @@ authRoutes.post('/register', async (c) => {
       `INSERT INTO users (id, username, display_name, password_hash, bridge_token, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .bind(userId, username, displayName, passwordHash, bridgeToken, now)
+    .bind(userId, username, displayName, passwordHash, internalTokenPlaceholder, now)
     .run();
 
   if (isFirstUser) {
-    // Seamlessly claim any pre-auth legacy rows created during single-user setup
     await db.prepare("UPDATE list_groups SET user_id = ? WHERE user_id = ''").bind(userId).run();
     await db.prepare("UPDATE task_lists SET user_id = ? WHERE user_id = ''").bind(userId).run();
     await db.prepare("UPDATE tasks SET user_id = ? WHERE user_id = ''").bind(userId).run();
     await db.prepare("UPDATE task_steps SET user_id = ? WHERE user_id = ''").bind(userId).run();
   }
 
-  // Ensure the new user has a default "任务" system list
   const existingDefault = await db
     .prepare('SELECT id FROM task_lists WHERE user_id = ? AND is_system_default = 1 LIMIT 1')
     .bind(userId)
@@ -127,7 +124,6 @@ authRoutes.post('/register', async (c) => {
         id: userId,
         username,
         displayName,
-        bridgeToken,
         createdAt: now,
       },
     },
@@ -147,7 +143,7 @@ authRoutes.post('/login', async (c) => {
   const db = c.env.DB;
   const userRow = await db
     .prepare(
-      `SELECT id, username, display_name, password_hash, bridge_token, created_at
+      `SELECT id, username, display_name, password_hash, created_at
        FROM users WHERE username = ?`,
     )
     .bind(username)
@@ -165,7 +161,6 @@ authRoutes.post('/login', async (c) => {
       id: userRow.id,
       username: userRow.username,
       displayName: userRow.display_name,
-      bridgeToken: userRow.bridge_token,
       createdAt: userRow.created_at,
     },
   });
@@ -181,13 +176,4 @@ authRoutes.post('/logout', requireUserSession, async (c) => {
     await c.env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
   }
   return c.json({ ok: true });
-});
-
-authRoutes.post('/rotate-bridge-token', requireUserSession, async (c) => {
-  const user = c.get('user');
-  const newToken = `todo_bridge_${generateRandomToken(24)}`;
-  await c.env.DB.prepare('UPDATE users SET bridge_token = ? WHERE id = ?')
-    .bind(newToken, user.id)
-    .run();
-  return c.json({ bridgeToken: newToken });
 });

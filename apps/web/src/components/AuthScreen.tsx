@@ -56,7 +56,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           <img src="/icon.svg" alt="" width={40} height={40} />
           <div>
             <h1 className="auth-title">To Do 待办事项</h1>
-            <p className="auth-subtitle">多端云同步 · 支持 iCloud 提醒事项双向同步</p>
+            <p className="auth-subtitle">多用户 · Windows &amp; iOS 全平台实时云同步</p>
           </div>
         </div>
 

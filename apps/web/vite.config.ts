@@ -17,7 +17,7 @@ export default defineConfig({
       manifest: {
         name: 'To Do — 跨平台待办',
         short_name: 'To Do',
-        description: '仿 Microsoft To Do 的跨平台待办应用，支持 iCloud 提醒事项双向同步',
+        description: '仿 Microsoft To Do 的跨平台多用户待办应用，支持全平台实时云同步',
         theme_color: '#2564CF',
         background_color: '#F3F3F3',
         display: 'standalone',

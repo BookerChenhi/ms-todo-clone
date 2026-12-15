@@ -628,9 +628,7 @@ export function TaskDetailDrawer({
           >
             √ 保存修改
           </Button>
-          <span>
-            {draft.appleReminderId ? '已绑定 iCloud' : '多端云同步'}
-          </span>
+          <span>多端实时云同步</span>
           <Button
             id="btn-delete-task"
             appearance="subtle"

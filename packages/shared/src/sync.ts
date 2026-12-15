@@ -53,7 +53,6 @@ export function mergeTasksLww(existing: Task, incoming: Task): Task {
 
   return {
     ...winner,
-    appleReminderId: winner.appleReminderId ?? existing.appleReminderId ?? incoming.appleReminderId,
     steps: mergedSteps,
     attachments: mergedAttachments,
   };

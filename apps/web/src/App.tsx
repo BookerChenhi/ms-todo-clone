@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Button,
-  Checkbox,
   Dialog,
   DialogActions,
   DialogBody,
@@ -21,9 +20,6 @@ import {
   Checkmark16Filled,
   ChevronDown16Regular,
   ChevronRight16Regular,
-  CloudCheckmark16Regular,
-  CloudSync20Regular,
-  Copy16Regular,
   Home20Regular,
   Navigation20Regular,
   Note16Regular,
@@ -48,16 +44,9 @@ import {
   clearStoredSession,
   fetchCurrentUser,
   getApiBaseUrl,
-  getAutoIcloudOnOpen,
-  getLastIcloudTriggerMs,
-  getScriptableName,
   loadStoredSession,
   logoutSession,
-  markIcloudTriggeredNow,
-  rotateBridgeToken,
   setApiBaseUrl,
-  setAutoIcloudOnOpen,
-  setScriptableName,
   type StoredSession,
 } from './auth/authClient';
 import { AuthScreen } from './components/AuthScreen';
@@ -91,11 +80,9 @@ const SMART_LIST_DEFAULTS: Record<SmartListKey, { title: string; bg: string }> =
   tasks: { title: '任务', bg: THEME_PALETTES[3].bg },
 };
 
-// User-requested auto-refresh logic: once immediately on open, then every 30 minutes
+// Auto-sync triggers: on open, every 30 minutes, on network online, and immediately on every create/edit/complete/delete
 const AUTO_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
-const EDIT_SYNC_DEBOUNCE_MS = 1_200;
 const REMINDER_CHECK_INTERVAL_MS = 15_000;
-const ICLOUD_AUTO_TRIGGER_COOLDOWN_MS = 5 * 60_000;
 const CUSTOM_THEME_STORAGE_KEY = 'ms_todo_view_themes_v1';
 
 function formatChineseDate(date: Date): string {
@@ -112,7 +99,8 @@ function formatSyncTime(iso: string | null): string {
   if (Number.isNaN(d.getTime())) return '已同步';
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  return `已同步 ${hh}:${mm}`;
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `已同步 ${hh}:${mm}:${ss}`;
 }
 
 function formatReminderLabel(iso: string): string {
@@ -123,19 +111,6 @@ function formatReminderLabel(iso: string): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${mo}月${day}日 ${hh}:${mm}`;
-}
-
-function isIosDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /iPad|iPhone|iPod/.test(navigator.userAgent);
-}
-
-function buildScriptableTriggerUrl(scriptName: string): string {
-  const returnUrl = new URL(window.location.href);
-  returnUrl.searchParams.set('icloud_synced', '1');
-  return `scriptable:///run/${encodeURIComponent(scriptName)}?returnUrl=${encodeURIComponent(
-    returnUrl.toString(),
-  )}`;
 }
 
 function loadSavedViewThemes(): Record<string, string> {
@@ -178,11 +153,6 @@ export function App() {
     <TodoWorkspace
       key={session.user.id}
       session={session}
-      onUpdateBridgeToken={(bridgeToken) =>
-        setSession((prev) =>
-          prev ? { ...prev, user: { ...prev.user, bridgeToken } } : null,
-        )
-      }
       onSignedOut={() => {
         clearStoredSession();
         setSession(null);
@@ -193,11 +163,10 @@ export function App() {
 
 interface TodoWorkspaceProps {
   session: StoredSession;
-  onUpdateBridgeToken: (token: string) => void;
   onSignedOut: () => void;
 }
 
-function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorkspaceProps) {
+function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   const today = getLocalTodayIsoDate();
   const db = useMemo(() => getUserDb(session.user.id), [session.user.id]);
 
@@ -213,10 +182,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
 
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
   const [apiBaseInput, setApiBaseInput] = useState(() => getApiBaseUrl());
-  const [scriptableNameInput, setScriptableNameInput] = useState(() => getScriptableName());
-  const [autoIcloudEnabled, setAutoIcloudEnabled] = useState(() => getAutoIcloudOnOpen());
-  const [copiedToken, setCopiedToken] = useState(false);
-  const [rotatingToken, setRotatingToken] = useState(false);
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
 
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'error'>('idle');
@@ -225,7 +190,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
 
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const syncPendingRef = useRef(false);
-  const editDebounceRef = useRef<number | null>(null);
 
   // Live Natural-Language Recognition (e.g. "tomorrow 2PM", "明天下午3点")
   const parsedInput = useMemo(() => {
@@ -267,7 +231,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
           }
           setSyncState('error');
           if (!options?.silent) {
-            showToast(err instanceof Error ? err.message : '同步失败，请稍后重试', 4000);
+            showToast(err instanceof Error ? err.message : '同步失败，将在恢复网络后自动重试', 4000);
           }
         } finally {
           syncInFlightRef.current = null;
@@ -284,21 +248,21 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
     [db, session.token, onSignedOut, showToast],
   );
 
-  const scheduleAutoPush = useCallback(() => {
-    if (editDebounceRef.current !== null) {
-      window.clearTimeout(editDebounceRef.current);
-    }
-    editDebounceRef.current = window.setTimeout(() => {
-      editDebounceRef.current = null;
-      void performSync({ silent: true });
-    }, EDIT_SYNC_DEBOUNCE_MS);
+  // Immediate sync trigger on every task creation, edit, completion, deletion, or list creation
+  const triggerImmediateSync = useCallback(() => {
+    void performSync({ silent: true });
   }, [performSync]);
 
-  // 1. Auto-refresh ONCE on open + every 30 minutes thereafter
+  // 1. Auto-refresh ONCE on open + every 30 minutes + when network reconnects
   useEffect(() => {
     void ensureUserDefaultList(db, session.user.id).then(() => {
       void performSync({ silent: true });
     });
+
+    const onOnline = () => {
+      void performSync({ silent: true });
+    };
+    window.addEventListener('online', onOnline);
 
     const intervalId = window.setInterval(() => {
       if (navigator.onLine) {
@@ -307,33 +271,10 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
     }, AUTO_REFRESH_INTERVAL_MS);
 
     return () => {
+      window.removeEventListener('online', onOnline);
       window.clearInterval(intervalId);
-      if (editDebounceRef.current !== null) {
-        window.clearTimeout(editDebounceRef.current);
-      }
     };
   }, [db, session.user.id, performSync]);
-
-  // 2. Optional iOS Scriptable auto-trigger on open
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('icloud_synced') === '1') {
-      markIcloudTriggeredNow();
-      url.searchParams.delete('icloud_synced');
-      window.history.replaceState({}, '', url.toString());
-      void performSync({ silent: false });
-      return;
-    }
-
-    if (
-      isIosDevice() &&
-      getAutoIcloudOnOpen() &&
-      Date.now() - getLastIcloudTriggerMs() > ICLOUD_AUTO_TRIGGER_COOLDOWN_MS
-    ) {
-      markIcloudTriggeredNow();
-      window.location.href = buildScriptableTriggerUrl(getScriptableName());
-    }
-  }, [performSync]);
 
   const lists = useLiveQuery(
     () => db.taskLists.orderBy('sortOrder').filter((l) => l.deletedAt === null).toArray(),
@@ -347,7 +288,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
     [] as Task[],
   );
 
-  // 3. Windows / Desktop Push Notification reminder watcher (every 15 seconds)
+  // 2. Windows / Desktop Push Notification reminder watcher (every 15 seconds)
   useEffect(() => {
     const runCheck = () => {
       const fired = checkDueReminders(allTasks, (taskId) => setSelectedTaskId(taskId));
@@ -434,7 +375,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
     const list = lists.find((l) => l.id === activeView.listId);
     return {
       title: list?.title ?? '列表',
-      subtitle: list?.appleCalendarId ? '已关联 iCloud 提醒事项列表' : null,
+      subtitle: null,
       bg: customBg ?? (list?.themeColor || THEME_PALETTES[0].bg),
     };
   }, [activeView, lists, viewThemes, currentViewKey]);
@@ -487,7 +428,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
       recurrence: null,
       steps: [],
       attachments: [],
-      appleReminderId: null,
       sortOrder: allTasks.length,
       createdAt: now,
       updatedAt: now,
@@ -497,7 +437,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
     await db.tasks.put(task);
     setNewTaskTitle('');
     setNlpDismissedFor(null);
-    scheduleAutoPush();
+    triggerImmediateSync();
   }
 
   async function handleAddList(e: FormEvent) {
@@ -513,7 +453,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
       themeColor: THEME_PALETTES[0].bg,
       groupId: null,
       isSystemDefault: false,
-      appleCalendarId: null,
       sortOrder: lists.length,
       createdAt: now,
       updatedAt: now,
@@ -522,7 +461,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
     setNewListTitle('');
     setActiveView({ kind: 'list', listId: id });
     setSidebarOpen(false);
-    scheduleAutoPush();
+    triggerImmediateSync();
   }
 
   async function updateTask(task: Task, patch: Partial<Task>) {
@@ -546,7 +485,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
       myDayDate: nextMyDayDate,
       updatedAt: new Date().toISOString(),
     });
-    scheduleAutoPush();
+    triggerImmediateSync();
   }
 
   async function handleToggleComplete(task: Task) {
@@ -569,35 +508,8 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
 
   function handleSaveSyncSettings() {
     setApiBaseUrl(apiBaseInput);
-    setScriptableName(scriptableNameInput);
-    setAutoIcloudOnOpen(autoIcloudEnabled);
     setSyncDialogOpen(false);
     void performSync({ silent: false });
-  }
-
-  function handleTriggerIcloudSync() {
-    markIcloudTriggeredNow();
-    window.location.href = buildScriptableTriggerUrl(getScriptableName());
-  }
-
-  async function handleCopyBridgeToken() {
-    try {
-      await navigator.clipboard.writeText(session.user.bridgeToken);
-      setCopiedToken(true);
-      window.setTimeout(() => setCopiedToken(false), 2000);
-    } catch {
-      showToast('复制失败，请长按手动复制令牌');
-    }
-  }
-
-  async function handleRotateBridgeToken() {
-    setRotatingToken(true);
-    try {
-      const nextToken = await rotateBridgeToken(session.token);
-      onUpdateBridgeToken(nextToken);
-    } finally {
-      setRotatingToken(false);
-    }
   }
 
   async function handleLogout() {
@@ -654,7 +566,8 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
             )}
             {task.dueDate && (
               <span className={`task-meta-item ${isOverdue ? 'overdue' : ''}`}>
-                <CalendarLtr20Regular fontSize={14} /> {task.dueDate === today ? '今天' : task.dueDate}
+                <CalendarLtr20Regular fontSize={14} />{' '}
+                {task.dueDate === today ? '今天' : task.dueDate}
               </span>
             )}
             {task.reminderAt && (
@@ -670,11 +583,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
             {activeAtts.length > 0 && (
               <span className="task-meta-item">
                 <Attach16Regular /> {activeAtts.length} 个附件
-              </span>
-            )}
-            {task.appleReminderId && (
-              <span className="task-meta-item" title="已同步至 iCloud 提醒事项">
-                <CloudCheckmark16Regular /> iCloud
               </span>
             )}
           </div>
@@ -727,7 +635,10 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
             </div>
           </div>
 
-          <Tooltip content="立即与服务器同步（默认打开及每30分钟自动刷新）" relationship="label">
+          <Tooltip
+            content="立即同步（每次新增/修改/结束任务、打开及每30分钟都会自动同步）"
+            relationship="label"
+          >
             <Button
               id="btn-sync-now"
               appearance="subtle"
@@ -884,20 +795,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
                 />
               ))}
             </div>
-            {isIosDevice() && (
-              <Tooltip content="唤起 Scriptable 同步 iCloud 提醒事项" relationship="label">
-                <Button
-                  id="btn-trigger-icloud"
-                  appearance="subtle"
-                  size="small"
-                  icon={<CloudSync20Regular color="#FFFFFF" />}
-                  style={{ color: '#FFFFFF', background: 'rgba(0,0,0,0.2)' }}
-                  onClick={handleTriggerIcloudSync}
-                >
-                  同步 iCloud
-                </Button>
-              </Tooltip>
-            )}
           </div>
         </header>
 
@@ -909,7 +806,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
             <div className="empty-state-hint">
               <h2>专注于你的一天</h2>
               <p>
-                在下方输入任务，试试直接输入「买牛奶 明天下午2点」或「Submit report tomorrow 2PM」，系统会自动识别截止日期与推送提醒。
+                在下方输入任务，试试直接输入「买牛奶 明天下午2点」或「Submit report tomorrow 2PM」，系统会自动识别截止日期与推送提醒，并即时同步到所有设备。
               </p>
             </div>
           ) : (
@@ -941,7 +838,8 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
               {parsedInput.dueDate && (
                 <span className="nlp-pill">
                   <CalendarLtr20Regular fontSize={14} />
-                  截止：{parsedInput.dueDate === today ? '今天（自动加入我的一天）' : parsedInput.dueDate}
+                  截止：
+                  {parsedInput.dueDate === today ? '今天（自动加入我的一天）' : parsedInput.dueDate}
                 </span>
               )}
               {parsedInput.reminderAt && (
@@ -967,7 +865,7 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
               id="input-add-task"
               className="add-task-input"
               type="text"
-              placeholder="添加任务（支持自动识别如 tomorrow 2PM / 明天下午3点），回车保存"
+              placeholder="添加任务（支持自动识别如 tomorrow 2PM / 明天下午3点），回车保存并自动同步"
               value={newTaskTitle}
               onChange={(e) => {
                 setNewTaskTitle(e.target.value);
@@ -996,32 +894,32 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
           onEnsureSyncedBeforeUpload={() => performSync({ silent: true })}
           onSilentCommit={async (updated) => {
             await db.tasks.put(updated);
-            scheduleAutoPush();
+            triggerImmediateSync();
           }}
           onSaveAndClose={async (updated) => {
             await db.tasks.put(updated);
             setSelectedTaskId(null);
-            showToast('✓ 已保存修改');
-            void performSync({ silent: true });
+            showToast('✓ 已保存并同步');
+            triggerImmediateSync();
           }}
           onDelete={handleDeleteTask}
           onClose={() => setSelectedTaskId(null)}
         />
       )}
 
-      {/* Account, Notification & iCloud Sync Settings Dialog */}
+      {/* Account & Notification Settings Dialog */}
       <Dialog open={syncDialogOpen} onOpenChange={(_, data) => setSyncDialogOpen(data.open)}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>账号、通知与 iCloud 同步设置</DialogTitle>
+            <DialogTitle>账号与系统设置</DialogTitle>
             <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
                 <Label size="small">当前账号</Label>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
                   {session.user.displayName}（@{session.user.username}）
                 </div>
-                <div style={{ fontSize: 12, color: '#605e5c', marginTop: 2 }}>
-                  自动刷新策略：打开应用时自动刷新一次，之后每隔 30 分钟自动刷新一次。
+                <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>
+                  同步策略：每次新增 / 修改 / 结束任务时立即自动同步；打开应用自动刷新，之后每 30 分钟定时刷新。
                 </div>
               </div>
 
@@ -1049,60 +947,6 @@ function TodoWorkspace({ session, onUpdateBridgeToken, onSignedOut }: TodoWorksp
                   )}
                 </div>
               </div>
-
-              <div>
-                <Label size="small">我的专属 iOS Scriptable 同步令牌（每人独立隔离）</Label>
-                <div className="bridge-token-box">
-                  <code id="text-bridge-token" className="bridge-token-code">
-                    {session.user.bridgeToken}
-                  </code>
-                  <Button
-                    id="btn-copy-bridge-token"
-                    size="small"
-                    icon={<Copy16Regular />}
-                    onClick={() => void handleCopyBridgeToken()}
-                  >
-                    {copiedToken ? '已复制' : '复制'}
-                  </Button>
-                </div>
-                <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
-                  <Button
-                    size="small"
-                    appearance="subtle"
-                    disabled={rotatingToken}
-                    onClick={() => void handleRotateBridgeToken()}
-                  >
-                    重置令牌
-                  </Button>
-                  <Button
-                    size="small"
-                    appearance="secondary"
-                    icon={<CloudSync20Regular />}
-                    onClick={handleTriggerIcloudSync}
-                  >
-                    立即唤起 iOS Scriptable 同步
-                  </Button>
-                </div>
-              </div>
-
-              <div>
-                <Label htmlFor="input-scriptable-name" size="small">
-                  iOS Scriptable 脚本名称
-                </Label>
-                <Input
-                  id="input-scriptable-name"
-                  value={scriptableNameInput}
-                  onChange={(_, data) => setScriptableNameInput(data.value)}
-                  style={{ width: '100%', marginTop: 4 }}
-                />
-              </div>
-
-              <Checkbox
-                id="chk-auto-icloud-open"
-                checked={autoIcloudEnabled}
-                onChange={(_, data) => setAutoIcloudEnabled(Boolean(data.checked))}
-                label="在 iPhone 上每次打开本应用时自动唤起 Scriptable 同步 iCloud（5 分钟冷却防循环）"
-              />
 
               <div>
                 <Label htmlFor="input-worker-url" size="small">
