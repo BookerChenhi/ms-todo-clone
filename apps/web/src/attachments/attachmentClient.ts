@@ -1,8 +1,27 @@
 import type { TaskAttachmentMeta } from '@todo/shared';
 import { getApiBaseUrl } from '../auth/authClient';
 
-const MAX_UPLOAD_BYTES = 700 * 1024;
+const DEFAULT_MAX_UPLOAD_BYTES = 700 * 1024;
 const IMAGE_COMPRESS_THRESHOLD = 420 * 1024;
+
+let cachedMaxAttachmentBytes: number | null = null;
+
+export async function getServerMaxAttachmentBytes(): Promise<number> {
+  if (cachedMaxAttachmentBytes !== null) return cachedMaxAttachmentBytes;
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/api/health`);
+    if (res.ok) {
+      const data = (await res.json()) as { maxAttachmentBytes?: number };
+      if (typeof data.maxAttachmentBytes === 'number' && data.maxAttachmentBytes > 0) {
+        cachedMaxAttachmentBytes = data.maxAttachmentBytes;
+        return cachedMaxAttachmentBytes;
+      }
+    }
+  } catch {
+    // ignore offline
+  }
+  return DEFAULT_MAX_UPLOAD_BYTES;
+}
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -17,12 +36,17 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-async function compressImageIfNeeded(file: File): Promise<{
+async function compressImageIfNeeded(
+  file: File,
+  maxUploadBytes: number,
+): Promise<{
   blob: Blob;
   mimeType: string;
   fileName: string;
 }> {
-  if (!file.type.startsWith('image/') || file.size <= IMAGE_COMPRESS_THRESHOLD) {
+  // Only compress large images aggressively when backend limit is small (e.g. D1 700KB) or image > 2MB
+  const threshold = maxUploadBytes <= 1024 * 1024 ? IMAGE_COMPRESS_THRESHOLD : 2 * 1024 * 1024;
+  if (!file.type.startsWith('image/') || file.size <= threshold) {
     return {
       blob: file,
       mimeType: file.type || 'application/octet-stream',
@@ -83,9 +107,10 @@ export async function uploadTaskAttachment(
   file: File,
   sessionToken: string,
 ): Promise<{ meta: TaskAttachmentMeta; localUrl: string }> {
-  const prepared = await compressImageIfNeeded(file);
-  if (prepared.blob.size > MAX_UPLOAD_BYTES) {
-    throw new Error('文件过大：单个附件上限为 700 KB（截图/照片已尝试自动压缩）');
+  const maxBytes = await getServerMaxAttachmentBytes();
+  const prepared = await compressImageIfNeeded(file, maxBytes);
+  if (prepared.blob.size > maxBytes) {
+    throw new Error(`文件过大：当前服务器单个附件上限为 ${formatFileSize(maxBytes)}`);
   }
 
   const dataBase64 = await blobToBase64(prepared.blob);

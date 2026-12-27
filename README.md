@@ -13,8 +13,17 @@
 │   └── shared/                 # 共享数据模型、中英文自然语言时间解析、LWW 同步与「今天⇄我的一天」规则
 ├── apps/
 │   ├── web/                    # React + Fluent UI v9 + Vite PWA + IndexedDB (Dexie)
-│   ├── worker/                 # Cloudflare Workers + Hono + D1 (SQLite) 多用户鉴权、同步与附件 API
+│   ├── server/                 # Ubuntu 24.04 自托管 Node 22 + 原生 SQLite + 磁盘大附件服务（默认 25MB）
+│   ├── worker/                 # Cloudflare Workers/Pages + Hono + D1 (SQLite) 无服务器后端
 │   └── desktop/                # Tauri v2 (Rust) Windows 桌面端封装
+├── deploy/
+│   ├── install-ubuntu.sh       # Ubuntu 24.04 裸机 systemd 一键部署脚本
+│   ├── Caddyfile.example       # Caddy 自动 HTTPS 反向代理配置模板
+│   └── UBUNTU_DEPLOY.md        # Ubuntu 24.04 详细部署手册（Docker Compose / 裸机）
 └── .github/
     └── workflows/              # CI 验证与 Windows 桌面版自动打包
 ```
+
+## Ubuntu 24.04 自托管快速部署
+
+详见 [deploy/UBUNTU_DEPLOY.md](deploy/UBUNTU_DEPLOY.md)，支持 **Docker Compose**（`docker compose up -d --build`）和 **裸机 systemd**（`bash deploy/install-ubuntu.sh`）两种方式。

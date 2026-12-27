@@ -15,6 +15,7 @@ app.get('/api/health', (c) => {
     service: 'ms-todo-clone-worker',
     authMode: 'multi-user',
     attachments: true,
+    maxAttachmentBytes: 700 * 1024,
     env: c.env.APP_ENV ?? 'development',
     timestamp: new Date().toISOString(),
   });

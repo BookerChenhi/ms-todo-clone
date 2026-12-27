@@ -6,6 +6,8 @@
   "scripts": {
     "dev:web": "pnpm --filter @todo/web dev",
     "dev:worker": "pnpm --filter @todo/worker dev",
+    "dev:server": "pnpm --filter @todo/server dev",
+    "start:server": "pnpm --filter @todo/server start",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",

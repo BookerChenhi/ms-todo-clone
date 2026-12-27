@@ -541,7 +541,7 @@ export function TaskDetailDrawer({
               onChange={(e) => setDraft((prev) => ({ ...prev, notes: e.target.value }))}
             />
             <div className="paste-hint">
-              <span>支持 Ctrl+V 粘贴图片/文件（单文件 ≤ 700KB）</span>
+              <span>支持 Ctrl+V 粘贴截图或上传任意文件（多端同步）</span>
               <Button
                 id="btn-upload-attachment"
                 size="small"

@@ -2,9 +2,10 @@
 node_modules/
 .pnpm-store/
 
-# Build outputs
+# Build outputs & runtime data
 dist/
 build/
+data/
 .wrangler/
 apps/desktop/src-tauri/target/
 

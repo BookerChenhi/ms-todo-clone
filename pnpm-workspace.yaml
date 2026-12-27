@@ -2,6 +2,7 @@ packages:
   - "packages/*"
   - "apps/web"
   - "apps/worker"
+  - "apps/server"
 
 allowBuilds:
   esbuild: true
