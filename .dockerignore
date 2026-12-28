@@ -1,0 +1,17 @@
+.git
+.github
+node_modules
+**/node_modules
+**/dist
+**/target
+data
+releases
+bridges
+docs
+apps/desktop
+apps/worker
+.env
+.env.*
+!.env.example
+.wrangler
+*.log

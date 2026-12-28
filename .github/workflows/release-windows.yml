@@ -1,13 +1,66 @@
-name: Build Windows Desktop
+name: Windows Desktop Release
 
 on:
-  workflow_dispatch:
   push:
     tags:
-      - "v*"
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: '服务端 HTTPS 地址（留空默认使用 tauri.conf.json 中的地址，填你的 Ubuntu 域名即可编译专属 EXE）'
+        required: false
+        default: ''
+      release_tag:
+        description: '可选：发布或更新的 GitHub Release 标签（例如 v1.1.0-selfhosted；留空则仅输出 Actions 下载包）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
-  build-windows:
+  publish-tagged-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish GitHub Release with prebuilt Windows EXEs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          SETUP="releases/windows/ToDo-${VER}-x64-Setup.exe"
+          PORTABLE="releases/windows/ToDo-${VER}-Portable-x64.exe"
+          SUMS="releases/windows/SHA256SUMS.txt"
+
+          if [[ ! -f "$SETUP" || ! -f "$PORTABLE" ]]; then
+            echo "No prebuilt EXEs found for ${TAG}, skipping quick publish."
+            exit 1
+          fi
+
+          NOTES="## Windows 桌面客户端 ${TAG}
+
+### 新增亮点
+- **📌 桌面贴纸模式（锁定到桌面背景）**：按全局快捷键 \`Ctrl+Alt+D\` 或右键托盘图标一键切换；无标题栏、无边框、始终置底，**主体锁定不可拖动/缩放，仅可正常操作任务**，并自动记忆贴桌坐标与尺寸。
+- **🎨 4 档透明 / 不透明贴桌**：不透明（100%）、轻透磨砂（85%）、半透明贴纸（68%，推荐）、极简高透（45%）。
+- **🌈 自适应桌面壁纸颜色**：原生采样窗口正后方 Windows 壁纸像素与纯色桌面，自动切换高对比度深/浅文字、阴影与磨砂底色，防止透明模式下与壁纸融色看不清字；支持幻灯片壁纸自动适配与手动切换。
+- **🔄 兼容双后端**：既支持 Cloudflare Workers+D1，也支持自有 Ubuntu 24.04 服务器（详见仓库 \`docs/\` 教程）。
+
+### 文件说明
+- **推荐下载**：\`ToDo-${VER}-x64-Setup.exe\`（标准 Windows 安装包，自动创建开始菜单与桌面快捷方式）
+- **免安装便携版**：\`ToDo-${VER}-Portable-x64.exe\`（双击即用）"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$SETUP" "$PORTABLE" "$SUMS" --clobber
+          else
+            gh release create "$TAG" "$SETUP" "$PORTABLE" "$SUMS" \
+              --title "Windows 桌面客户端 ${TAG}（桌面贴纸模式 & 壁纸自适应配色）" \
+              --notes "$NOTES"
+          fi
+
+  build-custom-windows-exe:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,10 +70,54 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @todo/web build
-      - run: npx --yes @tauri-apps/cli build --config apps/desktop/src-tauri/tauri.conf.json
-      - uses: actions/upload-artifact@v4
+
+      - name: Patch custom server URL if provided
+        shell: pwsh
+        run: |
+          $url = "${{ inputs.server_url }}".Trim()
+          if ($url -ne "") {
+            $confPath = "apps/desktop/src-tauri/tauri.conf.json"
+            $json = Get-Content $confPath -Raw | ConvertFrom-Json
+            $json.build.devUrl = $url
+            $json.app.windows[0].url = $url
+            $json | ConvertTo-Json -Depth 10 | Set-Content $confPath -Encoding UTF8
+            Write-Host "Patched desktop target URL to: $url"
+          }
+
+      - name: Install dependencies and build web frontend
+        run: |
+          pnpm install --frozen-lockfile --filter @todo/shared --filter @todo/web
+          pnpm --filter @todo/web build
+
+      - name: Install Tauri CLI and build Windows NSIS + Portable EXE
+        shell: pwsh
+        run: |
+          npm install -g @tauri-apps/cli
+          tauri build --config apps/desktop/src-tauri/tauri.conf.json --bundles nsis
+
+      - name: Collect release binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          $setup = Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          Copy-Item $setup.FullName "dist-windows/ToDo-Custom-x64-Setup.exe"
+          Copy-Item "apps/desktop/src-tauri/target/release/ms-todo-clone-desktop.exe" "dist-windows/ToDo-Custom-Portable-x64.exe"
+
+      - name: Upload Windows EXE build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: ms-todo-clone-windows-installers
-          path: apps/desktop/src-tauri/target/release/bundle/**/*.exe
+          name: ToDo-Windows-x64-EXEs
+          path: dist-windows/*
+
+      - name: Optionally publish to GitHub Release
+        if: inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ inputs.release_tag }}".Trim()
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag dist-windows/ToDo-Custom-x64-Setup.exe dist-windows/ToDo-Custom-Portable-x64.exe --clobber
+          } else {
+            gh release create $tag dist-windows/ToDo-Custom-x64-Setup.exe dist-windows/ToDo-Custom-Portable-x64.exe --title "Windows Desktop ${tag}" --notes "Custom Windows x64 build via GitHub Actions."
+          }
