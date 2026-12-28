@@ -6,7 +6,7 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
-import type { SyncDeltaRequest } from '@todo/shared';
+import type { BridgeSyncRequest, SyncDeltaRequest } from '@todo/shared';
 import { generateRandomToken, hashPassword, sha256Hex, verifyPassword } from './crypto.js';
 import { TodoSqliteStore, type AuthUser } from './db.js';
 
@@ -19,6 +19,7 @@ const WEB_DIST_DIR = path.resolve(
   process.env.WEB_DIST_DIR ?? path.resolve(__dirname, '../../web/dist'),
 );
 const INVITE_CODE = (process.env.INVITE_CODE ?? '').trim();
+const ENABLE_ICLOUD_SYNC = (process.env.ENABLE_ICLOUD_SYNC ?? 'false').trim().toLowerCase() === 'true';
 const MAX_ATTACHMENT_MB = Math.max(1, Number(process.env.MAX_ATTACHMENT_MB ?? '25') || 25);
 const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -40,6 +41,16 @@ function extractBearerToken(headerValue: string | undefined): string | null {
   return match?.[1]?.trim() || null;
 }
 
+const requireIcloudEnabled: MiddlewareHandler<{ Variables: ServerVariables }> = async (c, next) => {
+  if (!ENABLE_ICLOUD_SYNC) {
+    return c.json(
+      { error: '服务端未开启 iCloud 提醒事项同步（请在 .env 中设置 ENABLE_ICLOUD_SYNC=true 后重启服务）' },
+      403,
+    );
+  }
+  return next();
+};
+
 const requireUserSession: MiddlewareHandler<{ Variables: ServerVariables }> = async (c, next) => {
   const token = extractBearerToken(c.req.header('Authorization'));
   if (!token) {
@@ -55,14 +66,31 @@ const requireUserSession: MiddlewareHandler<{ Variables: ServerVariables }> = as
   return next();
 };
 
+const requireBridgeToken: MiddlewareHandler<{ Variables: ServerVariables }> = async (c, next) => {
+  const token = extractBearerToken(c.req.header('Authorization'));
+  if (!token) {
+    return c.json({ error: '缺少 iCloud Bridge Token' }, 401);
+  }
+  const user = store.findUserByBridgeToken(token);
+  if (!user) {
+    return c.json({ error: 'Bridge Token 无效或已被重新生成，请在网页设置中重新复制' }, 401);
+  }
+  c.set('user', user);
+  return next();
+};
+
 app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'ms-todo-clone-server',
+    deployment: 'self-hosted-node-sqlite',
     runtime: 'node-sqlite',
     authMode: 'multi-user',
     attachments: true,
     maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
+    features: {
+      icloudSync: ENABLE_ICLOUD_SYNC,
+    },
     timestamp: new Date().toISOString(),
   });
 });
@@ -154,6 +182,41 @@ app.post('/api/auth/logout', requireUserSession, (c) => {
   return c.json({ ok: true });
 });
 
+app.get('/api/auth/bridge-token', requireUserSession, requireIcloudEnabled, (c) => {
+  const user = c.get('user');
+  const bridgeToken = store.getOrCreateBridgeToken(user.id, () => generateRandomToken(24));
+  return c.json({ bridgeToken });
+});
+
+app.post('/api/auth/bridge-token/rotate', requireUserSession, requireIcloudEnabled, (c) => {
+  const user = c.get('user');
+  const bridgeToken = store.rotateBridgeToken(user.id, () => generateRandomToken(24));
+  return c.json({ bridgeToken });
+});
+
+app.delete('/api/auth/bridge-token', requireUserSession, requireIcloudEnabled, (c) => {
+  const user = c.get('user');
+  store.revokeBridgeToken(user.id);
+  return c.json({ ok: true });
+});
+
+app.post('/api/bridge/reminders/sync', requireIcloudEnabled, requireBridgeToken, async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json<BridgeSyncRequest>();
+  const response = store.syncIcloudReminders(user.id, body);
+  return c.json(response);
+});
+
+app.post('/api/bridge/reminders/ack', requireIcloudEnabled, requireBridgeToken, async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json<{
+    taskBindings?: Array<{ taskId: string; appleReminderId: string }>;
+    listBindings?: Array<{ listId: string; appleCalendarId: string }>;
+  }>();
+  store.ackIcloudBindings(user.id, body.listBindings ?? [], body.taskBindings ?? []);
+  return c.json({ ok: true });
+});
+
 app.post('/api/sync/delta', requireUserSession, async (c) => {
   const user = c.get('user');
   const body = await c.req.json<SyncDeltaRequest>();
@@ -242,7 +305,7 @@ if (fs.existsSync(WEB_DIST_DIR)) {
 }
 
 console.log(
-  `[ms-todo-server] Starting on http://${HOST}:${PORT} | DATA_DIR=${DATA_DIR} | WEB_DIST=${WEB_DIST_DIR} | MAX_ATTACHMENT=${MAX_ATTACHMENT_MB}MB`,
+  `[ms-todo-server] Starting on http://${HOST}:${PORT} | DATA_DIR=${DATA_DIR} | WEB_DIST=${WEB_DIST_DIR} | MAX_ATTACHMENT=${MAX_ATTACHMENT_MB}MB | ICLOUD_SYNC=${ENABLE_ICLOUD_SYNC ? 'enabled' : 'disabled'}`,
 );
 
 serve({

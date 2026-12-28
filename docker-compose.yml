@@ -14,5 +14,6 @@ services:
       WEB_DIST_DIR: "/app/apps/web/dist"
       INVITE_CODE: "${INVITE_CODE:-}"
       MAX_ATTACHMENT_MB: "${MAX_ATTACHMENT_MB:-25}"
+      ENABLE_ICLOUD_SYNC: "${ENABLE_ICLOUD_SYNC:-false}"
     volumes:
       - ./data:/app/data

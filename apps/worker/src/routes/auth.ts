@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { requireUserSession, type AppBindings } from '../auth.js';
+import { requireIcloudEnabled, requireUserSession, type AppBindings } from '../auth.js';
 import { generateRandomToken, hashPassword, sha256Hex, verifyPassword } from '../crypto.js';
 
 export const authRoutes = new Hono<AppBindings>();
@@ -185,5 +185,40 @@ authRoutes.post('/logout', requireUserSession, async (c) => {
   if (tokenHash) {
     await c.env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
   }
+  return c.json({ ok: true });
+});
+
+authRoutes.get('/bridge-token', requireUserSession, requireIcloudEnabled, async (c) => {
+  const user = c.get('user');
+  const row = await c.env.DB.prepare('SELECT bridge_token FROM users WHERE id = ?')
+    .bind(user.id)
+    .first<{ bridge_token: string }>();
+
+  let bridgeToken = row?.bridge_token ?? '';
+  if (!bridgeToken || bridgeToken.startsWith('unused_')) {
+    bridgeToken = `todo_ios_${generateRandomToken(24)}`;
+    await c.env.DB.prepare('UPDATE users SET bridge_token = ? WHERE id = ?')
+      .bind(bridgeToken, user.id)
+      .run();
+  }
+
+  return c.json({ bridgeToken });
+});
+
+authRoutes.post('/bridge-token/rotate', requireUserSession, requireIcloudEnabled, async (c) => {
+  const user = c.get('user');
+  const bridgeToken = `todo_ios_${generateRandomToken(24)}`;
+  await c.env.DB.prepare('UPDATE users SET bridge_token = ? WHERE id = ?')
+    .bind(bridgeToken, user.id)
+    .run();
+  return c.json({ bridgeToken });
+});
+
+authRoutes.delete('/bridge-token', requireUserSession, requireIcloudEnabled, async (c) => {
+  const user = c.get('user');
+  const placeholder = `unused_${generateRandomToken(16)}`;
+  await c.env.DB.prepare('UPDATE users SET bridge_token = ? WHERE id = ?')
+    .bind(placeholder, user.id)
+    .run();
   return c.json({ ok: true });
 });

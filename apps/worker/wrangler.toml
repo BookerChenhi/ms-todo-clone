@@ -18,7 +18,7 @@ database_name = "ms-todo-db"
 database_id = "98113c80-bbe8-4b7e-ad9d-4f711ad5976a"
 migrations_dir = "migrations"
 
-# Set a personal sync token in Cloudflare before deploying:
-#   wrangler secret put SYNC_API_TOKEN
+# Optional: set ENABLE_ICLOUD_SYNC = "true" to enable the iOS Scriptable iCloud Reminders bridge
 [vars]
 APP_ENV = "development"
+ENABLE_ICLOUD_SYNC = "false"

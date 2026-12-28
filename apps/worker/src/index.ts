@@ -1,8 +1,15 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { requireUserSession, type AppBindings } from './auth.js';
+import {
+  isIcloudSyncEnabled,
+  requireBridgeToken,
+  requireIcloudEnabled,
+  requireUserSession,
+  type AppBindings,
+} from './auth.js';
 import { attachmentRoutes } from './routes/attachments.js';
 import { authRoutes } from './routes/auth.js';
+import { bridgeRoutes } from './routes/bridge.js';
 import { syncRoutes } from './routes/sync.js';
 
 const app = new Hono<AppBindings>();
@@ -13,9 +20,13 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'ms-todo-clone-worker',
+    deployment: 'cloudflare-workers-d1',
     authMode: 'multi-user',
     attachments: true,
     maxAttachmentBytes: 700 * 1024,
+    features: {
+      icloudSync: isIcloudSyncEnabled(c.env),
+    },
     env: c.env.APP_ENV ?? 'development',
     timestamp: new Date().toISOString(),
   });
@@ -26,9 +37,11 @@ app.route('/api/auth', authRoutes);
 app.use('/api/sync/*', requireUserSession);
 app.use('/api/attachments', requireUserSession);
 app.use('/api/attachments/*', requireUserSession);
+app.use('/api/bridge/*', requireIcloudEnabled, requireBridgeToken);
 
 app.route('/api/sync', syncRoutes);
 app.route('/api/attachments', attachmentRoutes);
+app.route('/api/bridge', bridgeRoutes);
 
 app.all('*', (c) => {
   if (c.env.ASSETS) {

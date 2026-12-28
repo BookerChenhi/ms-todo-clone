@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applePriorityToImportant,
   applyDueDateMyDayRule,
+  importantToApplePriority,
+  mergeAppleReminderIntoTask,
   mergeTasksLww,
   parseNaturalTaskInput,
   type Task,
@@ -164,5 +167,36 @@ describe('@todo/shared sync, NLP & My Day rules', () => {
     expect(applyDueDateMyDayRule(today, '2026-12-16', today, today)).toBeNull();
     expect(applyDueDateMyDayRule(today, null, today, today)).toBeNull();
     expect(applyDueDateMyDayRule(null, '2026-12-16', today, today)).toBe(today);
+  });
+
+  it('maps Apple EventKit priority and preserves MS To Do exclusive fields during iCloud merge', () => {
+    expect(applePriorityToImportant(1)).toBe(true);
+    expect(applePriorityToImportant(4)).toBe(true);
+    expect(applePriorityToImportant(5)).toBe(false);
+    expect(applePriorityToImportant(0)).toBe(false);
+    expect(importantToApplePriority(true)).toBe(1);
+    expect(importantToApplePriority(false)).toBe(0);
+
+    const merged = mergeAppleReminderIntoTask(
+      baseTask,
+      {
+        appleReminderId: 'apple-rem-1',
+        appleCalendarId: 'apple-cal-1',
+        title: 'Buy oat milk',
+        notes: 'Barista edition',
+        isCompleted: true,
+        completedAt: '2026-12-15T10:00:00.000Z',
+        priority: 1,
+        dueDate: '2026-12-16',
+        dueHasTime: false,
+        updatedAt: '2026-12-15T10:00:00.000Z',
+      },
+      'list-work',
+    );
+    expect(merged.title).toBe('Buy oat milk');
+    expect(merged.isImportant).toBe(true);
+    expect(merged.appleReminderId).toBe('apple-rem-1');
+    expect(merged.myDayDate).toBe(baseTask.myDayDate);
+    expect(merged.listId).toBe('list-work');
   });
 });

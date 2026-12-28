@@ -13,7 +13,13 @@ export interface WorkerEnv {
   ASSETS?: Fetcher;
   /** Optional registration invite code (leave unset to allow open signup) */
   INVITE_CODE?: string;
+  /** Optional feature switch for iCloud Reminders Scriptable bridge ("true" to enable, default "false") */
+  ENABLE_ICLOUD_SYNC?: string;
   APP_ENV?: string;
+}
+
+export function isIcloudSyncEnabled(env: WorkerEnv): boolean {
+  return (env.ENABLE_ICLOUD_SYNC ?? 'false').trim().toLowerCase() === 'true';
 }
 
 export interface AppBindings {
@@ -47,6 +53,19 @@ function extractBearerToken(headerValue: string | undefined): string | null {
 }
 
 /**
+ * Blocks optional iCloud Reminders endpoints unless ENABLE_ICLOUD_SYNC="true".
+ */
+export const requireIcloudEnabled: MiddlewareHandler<AppBindings> = async (c, next) => {
+  if (!isIcloudSyncEnabled(c.env)) {
+    return c.json(
+      { error: '服务端未开启 iCloud 提醒事项同步（请在部署环境变量中设置 ENABLE_ICLOUD_SYNC=true）' },
+      403,
+    );
+  }
+  return next();
+};
+
+/**
  * Authenticates Web / Desktop requests using a per-user session token.
  */
 export const requireUserSession: MiddlewareHandler<AppBindings> = async (c, next) => {
@@ -73,5 +92,30 @@ export const requireUserSession: MiddlewareHandler<AppBindings> = async (c, next
 
   c.set('user', rowToAuthUser(row));
   c.set('sessionTokenHash', tokenHash);
+  return next();
+};
+
+/**
+ * Authenticates iOS Scriptable bridge requests using a per-user bridge token (`todo_ios_*`).
+ */
+export const requireBridgeToken: MiddlewareHandler<AppBindings> = async (c, next) => {
+  const token = extractBearerToken(c.req.header('Authorization'));
+  if (!token || token.startsWith('unused_')) {
+    return c.json({ error: '无效或未启用的 iCloud Bridge Token' }, 401);
+  }
+
+  const row = await c.env.DB.prepare(
+    `SELECT id, username, display_name, created_at
+     FROM users
+     WHERE bridge_token = ?`,
+  )
+    .bind(token)
+    .first<UserRow>();
+
+  if (!row) {
+    return c.json({ error: 'Bridge Token 无效或已被重新生成，请在网页设置中重新复制' }, 401);
+  }
+
+  c.set('user', rowToAuthUser(row));
   return next();
 };

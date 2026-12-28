@@ -1,13 +1,23 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type {
-  ListGroup,
-  RecurrenceRule,
-  Task,
-  TaskAttachmentMeta,
-  TaskList,
-  TaskStep,
+import {
+  applePriorityToImportant,
+  applyDueDateMyDayRule,
+  getLocalTodayIsoDate,
+  isIncomingNewer,
+  mergeAppleReminderIntoTask,
+  taskToAppleReminderPayload,
+  type BridgeSyncAction,
+  type BridgeSyncRequest,
+  type BridgeSyncResponse,
+  type ListGroup,
+  type RecurrenceRule,
+  type Task,
+  type TaskAttachmentMeta,
+  type TaskList,
+  type TaskStep,
 } from '@todo/shared';
 
 export interface AuthUser {
@@ -155,6 +165,30 @@ export class TodoSqliteStore {
       CREATE INDEX IF NOT EXISTS idx_task_attachments_user_updated
         ON task_attachments(user_id, updated_at);
     `);
+
+    // Idempotent column migrations for optional iCloud Reminders bridge
+    this.ensureColumn('users', 'bridge_token', 'TEXT');
+    this.ensureColumn('task_lists', 'apple_calendar_id', 'TEXT');
+    this.ensureColumn('tasks', 'apple_reminder_id', 'TEXT');
+
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_bridge_token
+        ON users(bridge_token)
+        WHERE bridge_token IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_task_lists_user_apple_calendar
+        ON task_lists(user_id, apple_calendar_id)
+        WHERE apple_calendar_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_user_apple_reminder
+        ON tasks(user_id, apple_reminder_id)
+        WHERE apple_reminder_id IS NOT NULL;
+    `);
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
   }
 
   runInTransaction<T>(fn: () => T): T {
@@ -288,13 +322,14 @@ export class TodoSqliteStore {
 
     const upsertListStmt = this.db.prepare(
       `INSERT INTO task_lists (
-         id, user_id, title, icon, theme_color, group_id, is_system_default, sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         id, user_id, title, icon, theme_color, group_id, is_system_default, apple_calendar_id, sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title,
          icon = excluded.icon,
          theme_color = excluded.theme_color,
          group_id = excluded.group_id,
+         apple_calendar_id = COALESCE(excluded.apple_calendar_id, task_lists.apple_calendar_id),
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
@@ -305,9 +340,9 @@ export class TodoSqliteStore {
     const upsertTaskStmt = this.db.prepare(
       `INSERT INTO tasks (
          id, user_id, list_id, title, notes, is_completed, completed_at, is_important,
-         my_day_date, due_date, due_has_time, reminder_at, recurrence_json,
+         my_day_date, due_date, due_has_time, reminder_at, recurrence_json, apple_reminder_id,
          sort_order, created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          list_id = excluded.list_id,
          title = excluded.title,
@@ -320,6 +355,7 @@ export class TodoSqliteStore {
          due_has_time = excluded.due_has_time,
          reminder_at = excluded.reminder_at,
          recurrence_json = excluded.recurrence_json,
+         apple_reminder_id = COALESCE(excluded.apple_reminder_id, tasks.apple_reminder_id),
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at,
          deleted_at = excluded.deleted_at
@@ -364,6 +400,7 @@ export class TodoSqliteStore {
             l.themeColor,
             l.groupId,
             l.isSystemDefault ? 1 : 0,
+            l.appleCalendarId ?? null,
             l.sortOrder,
             l.createdAt,
             l.updatedAt,
@@ -386,6 +423,7 @@ export class TodoSqliteStore {
               themeColor: '#2564CF',
               groupId: null,
               isSystemDefault: true,
+              appleCalendarId: null,
               sortOrder: 0,
               createdAt: now,
               updatedAt: now,
@@ -399,6 +437,7 @@ export class TodoSqliteStore {
               fallbackList.themeColor,
               fallbackList.groupId,
               1,
+              null,
               0,
               now,
               now,
@@ -424,6 +463,7 @@ export class TodoSqliteStore {
               task.dueHasTime ? 1 : 0,
               task.reminderAt,
               task.recurrence ? JSON.stringify(task.recurrence) : null,
+              task.appleReminderId ?? null,
               task.sortOrder,
               task.createdAt,
               task.updatedAt,
@@ -497,6 +537,7 @@ export class TodoSqliteStore {
       themeColor: String(r.theme_color),
       groupId: r.group_id ? String(r.group_id) : null,
       isSystemDefault: Boolean(r.is_system_default),
+      appleCalendarId: r.apple_calendar_id ? String(r.apple_calendar_id) : null,
       sortOrder: Number(r.sort_order),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
@@ -587,6 +628,7 @@ export class TodoSqliteStore {
         recurrence,
         steps: stepsByTask.get(id) ?? [],
         attachments: attsByTask.get(id) ?? [],
+        appleReminderId: r.apple_reminder_id ? String(r.apple_reminder_id) : null,
         sortOrder: Number(r.sort_order),
         createdAt: String(r.created_at),
         updatedAt: String(r.updated_at),
@@ -717,5 +759,387 @@ export class TodoSqliteStore {
       }
     }
     return true;
+  }
+
+  getOrCreateBridgeToken(userId: string, generateToken: () => string): string {
+    const row = this.db
+      .prepare('SELECT bridge_token FROM users WHERE id = ?')
+      .get(userId) as { bridge_token: string | null } | undefined;
+
+    const existing = row?.bridge_token ?? '';
+    if (existing && !existing.startsWith('unused_')) {
+      return existing;
+    }
+
+    const next = `todo_ios_${generateToken()}`;
+    this.db.prepare('UPDATE users SET bridge_token = ? WHERE id = ?').run(next, userId);
+    return next;
+  }
+
+  rotateBridgeToken(userId: string, generateToken: () => string): string {
+    const next = `todo_ios_${generateToken()}`;
+    this.db.prepare('UPDATE users SET bridge_token = ? WHERE id = ?').run(next, userId);
+    return next;
+  }
+
+  revokeBridgeToken(userId: string): void {
+    this.db.prepare('UPDATE users SET bridge_token = NULL WHERE id = ?').run(userId);
+  }
+
+  findUserByBridgeToken(token: string): AuthUser | null {
+    if (!token || token.startsWith('unused_')) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, username, display_name, created_at
+         FROM users WHERE bridge_token = ?`,
+      )
+      .get(token) as
+      | { id: string; username: string; display_name: string; created_at: string }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      createdAt: row.created_at,
+    };
+  }
+
+  syncIcloudReminders(userId: string, body: BridgeSyncRequest): BridgeSyncResponse {
+    const now = new Date().toISOString();
+    const existingLists = [...this.loadLists(userId, null)];
+    const existingTasks = [...this.loadTasks(userId, null)];
+
+    const upsertListStmt = this.db.prepare(
+      `INSERT INTO task_lists (
+         id, user_id, title, icon, theme_color, group_id, is_system_default, apple_calendar_id, sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title,
+         icon = excluded.icon,
+         theme_color = excluded.theme_color,
+         group_id = excluded.group_id,
+         apple_calendar_id = COALESCE(excluded.apple_calendar_id, task_lists.apple_calendar_id),
+         sort_order = excluded.sort_order,
+         updated_at = excluded.updated_at,
+         deleted_at = excluded.deleted_at
+       WHERE task_lists.user_id = excluded.user_id`,
+    );
+
+    const upsertTaskStmt = this.db.prepare(
+      `INSERT INTO tasks (
+         id, user_id, list_id, title, notes, is_completed, completed_at, is_important,
+         my_day_date, due_date, due_has_time, reminder_at, recurrence_json, apple_reminder_id,
+         sort_order, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         list_id = excluded.list_id,
+         title = excluded.title,
+         notes = excluded.notes,
+         is_completed = excluded.is_completed,
+         completed_at = excluded.completed_at,
+         is_important = excluded.is_important,
+         my_day_date = excluded.my_day_date,
+         due_date = excluded.due_date,
+         due_has_time = excluded.due_has_time,
+         reminder_at = excluded.reminder_at,
+         recurrence_json = excluded.recurrence_json,
+         apple_reminder_id = COALESCE(excluded.apple_reminder_id, tasks.apple_reminder_id),
+         sort_order = excluded.sort_order,
+         updated_at = excluded.updated_at,
+         deleted_at = excluded.deleted_at
+       WHERE tasks.user_id = excluded.user_id`,
+    );
+
+    let listsImported = 0;
+    let tasksCreated = 0;
+    let tasksUpdated = 0;
+    const seenAppleIds = new Set<string>();
+    const incomingByAppleId = new Map<string, BridgeSyncRequest['reminders'][number]>();
+    const todayIso = getLocalTodayIsoDate();
+
+    this.runInTransaction(() => {
+      let defaultList = existingLists.find((l) => l.isSystemDefault && !l.deletedAt);
+      if (!defaultList) {
+        defaultList = {
+          id: `list-tasks-${userId}`,
+          title: '任务',
+          icon: 'home',
+          themeColor: '#2564CF',
+          groupId: null,
+          isSystemDefault: true,
+          appleCalendarId: null,
+          sortOrder: 0,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        };
+        upsertListStmt.run(
+          defaultList.id,
+          userId,
+          defaultList.title,
+          defaultList.icon,
+          defaultList.themeColor,
+          defaultList.groupId,
+          1,
+          null,
+          0,
+          now,
+          now,
+          null,
+        );
+        existingLists.push(defaultList);
+      }
+
+      const listByAppleId = new Map<string, TaskList>();
+      const listByTitleLower = new Map<string, TaskList>();
+      for (const list of existingLists) {
+        if (list.appleCalendarId) {
+          listByAppleId.set(list.appleCalendarId, list);
+        }
+        if (!list.deletedAt) {
+          listByTitleLower.set(list.title.trim().toLowerCase(), list);
+        }
+      }
+
+      for (const appleList of body.lists ?? []) {
+        const matched =
+          listByAppleId.get(appleList.appleCalendarId) ??
+          listByTitleLower.get(appleList.title.trim().toLowerCase());
+
+        if (matched) {
+          if (matched.appleCalendarId !== appleList.appleCalendarId) {
+            const updated: TaskList = {
+              ...matched,
+              appleCalendarId: appleList.appleCalendarId,
+              updatedAt: now,
+            };
+            upsertListStmt.run(
+              updated.id,
+              userId,
+              updated.title,
+              updated.icon,
+              updated.themeColor,
+              updated.groupId,
+              updated.isSystemDefault ? 1 : 0,
+              updated.appleCalendarId ?? null,
+              updated.sortOrder,
+              updated.createdAt,
+              updated.updatedAt,
+              updated.deletedAt,
+            );
+            listByAppleId.set(appleList.appleCalendarId, updated);
+          }
+        } else {
+          const created: TaskList = {
+            id: `list-${crypto.randomUUID()}`,
+            title: appleList.title,
+            icon: 'list',
+            themeColor: appleList.colorHex || '#2564CF',
+            groupId: null,
+            isSystemDefault: false,
+            appleCalendarId: appleList.appleCalendarId,
+            sortOrder: existingLists.length + listsImported,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+          };
+          upsertListStmt.run(
+            created.id,
+            userId,
+            created.title,
+            created.icon,
+            created.themeColor,
+            created.groupId,
+            0,
+            created.appleCalendarId ?? null,
+            created.sortOrder,
+            created.createdAt,
+            created.updatedAt,
+            null,
+          );
+          listByAppleId.set(appleList.appleCalendarId, created);
+          existingLists.push(created);
+          listsImported += 1;
+        }
+      }
+
+      const taskByAppleId = new Map<string, Task>();
+      for (const task of existingTasks) {
+        if (task.appleReminderId) {
+          taskByAppleId.set(task.appleReminderId, task);
+        }
+      }
+
+      for (const incoming of body.reminders ?? []) {
+        seenAppleIds.add(incoming.appleReminderId);
+        incomingByAppleId.set(incoming.appleReminderId, incoming);
+        const targetList = listByAppleId.get(incoming.appleCalendarId);
+        const targetListId = targetList?.id ?? defaultList.id;
+        const existing = taskByAppleId.get(incoming.appleReminderId);
+
+        if (!existing) {
+          if (incoming.isDeleted) continue;
+          const createdTask: Task = {
+            id: `task-${crypto.randomUUID()}`,
+            listId: targetListId,
+            title: incoming.title,
+            notes: incoming.notes ?? '',
+            isCompleted: incoming.isCompleted,
+            completedAt: incoming.completedAt,
+            isImportant: applePriorityToImportant(incoming.priority ?? 0),
+            myDayDate: applyDueDateMyDayRule(null, incoming.dueDate, null, todayIso),
+            dueDate: incoming.dueDate,
+            dueHasTime: incoming.dueHasTime,
+            reminderAt: null,
+            recurrence: null,
+            steps: [],
+            appleReminderId: incoming.appleReminderId,
+            sortOrder: existingTasks.length + tasksCreated,
+            createdAt: incoming.updatedAt || now,
+            updatedAt: incoming.updatedAt || now,
+            deletedAt: null,
+          };
+          upsertTaskStmt.run(
+            createdTask.id,
+            userId,
+            createdTask.listId,
+            createdTask.title,
+            createdTask.notes,
+            createdTask.isCompleted ? 1 : 0,
+            createdTask.completedAt,
+            createdTask.isImportant ? 1 : 0,
+            createdTask.myDayDate,
+            createdTask.dueDate,
+            createdTask.dueHasTime ? 1 : 0,
+            createdTask.reminderAt,
+            null,
+            createdTask.appleReminderId ?? null,
+            createdTask.sortOrder,
+            createdTask.createdAt,
+            createdTask.updatedAt,
+            null,
+          );
+          taskByAppleId.set(incoming.appleReminderId, createdTask);
+          existingTasks.push(createdTask);
+          tasksCreated += 1;
+        } else if (isIncomingNewer(existing.updatedAt, incoming.updatedAt)) {
+          const mergedBase = mergeAppleReminderIntoTask(existing, incoming, targetListId);
+          const merged: Task = {
+            ...mergedBase,
+            myDayDate: applyDueDateMyDayRule(
+              existing.dueDate,
+              mergedBase.dueDate,
+              mergedBase.myDayDate,
+              todayIso,
+            ),
+          };
+          upsertTaskStmt.run(
+            merged.id,
+            userId,
+            merged.listId,
+            merged.title,
+            merged.notes,
+            merged.isCompleted ? 1 : 0,
+            merged.completedAt,
+            merged.isImportant ? 1 : 0,
+            merged.myDayDate,
+            merged.dueDate,
+            merged.dueHasTime ? 1 : 0,
+            merged.reminderAt,
+            merged.recurrence ? JSON.stringify(merged.recurrence) : null,
+            merged.appleReminderId ?? null,
+            merged.sortOrder,
+            merged.createdAt,
+            merged.updatedAt,
+            merged.deletedAt,
+          );
+          taskByAppleId.set(incoming.appleReminderId, merged);
+          tasksUpdated += 1;
+        }
+      }
+    });
+
+    const actions: BridgeSyncAction[] = [];
+    const listById = new Map(existingLists.map((l) => [l.id, l]));
+    const lastSyncedAt = body.lastSyncedAt;
+
+    for (const task of existingTasks) {
+      const parentList = listById.get(task.listId);
+      const appleCalendarId = parentList?.appleCalendarId ?? null;
+
+      const needsPush =
+        !task.appleReminderId ||
+        !lastSyncedAt ||
+        isIncomingNewer(lastSyncedAt, task.updatedAt);
+
+      if (!needsPush) continue;
+
+      if (task.deletedAt) {
+        if (task.appleReminderId) {
+          actions.push({
+            action: 'delete_reminder',
+            taskId: task.id,
+            appleReminderId: task.appleReminderId,
+            appleCalendarId,
+          });
+        }
+        continue;
+      }
+
+      if (task.appleReminderId && seenAppleIds.has(task.appleReminderId)) {
+        const incomingMatch = incomingByAppleId.get(task.appleReminderId);
+        if (incomingMatch && !isIncomingNewer(incomingMatch.updatedAt, task.updatedAt)) {
+          continue;
+        }
+      }
+
+      actions.push({
+        action: 'upsert_reminder',
+        taskId: task.id,
+        listId: task.listId,
+        appleReminderId: task.appleReminderId,
+        appleCalendarId,
+        payload: {
+          ...taskToAppleReminderPayload(task, appleCalendarId ?? ''),
+          listTitle: parentList?.title ?? '任务',
+        },
+      });
+    }
+
+    return {
+      serverTime: now,
+      actions,
+      stats: {
+        listsImported,
+        tasksCreated,
+        tasksUpdated,
+        actionsDispatched: actions.length,
+      },
+    };
+  }
+
+  ackIcloudBindings(
+    userId: string,
+    listBindings: Array<{ listId: string; appleCalendarId: string }>,
+    taskBindings: Array<{ taskId: string; appleReminderId: string }>,
+  ): void {
+    if (listBindings.length === 0 && taskBindings.length === 0) return;
+    this.runInTransaction(() => {
+      const listStmt = this.db.prepare(
+        'UPDATE task_lists SET apple_calendar_id = ? WHERE id = ? AND user_id = ?',
+      );
+      for (const b of listBindings) {
+        listStmt.run(b.appleCalendarId, b.listId, userId);
+      }
+
+      const taskStmt = this.db.prepare(
+        'UPDATE tasks SET apple_reminder_id = ? WHERE id = ? AND user_id = ?',
+      );
+      for (const b of taskBindings) {
+        taskStmt.run(b.appleReminderId, b.taskId, userId);
+      }
+    });
   }
 }

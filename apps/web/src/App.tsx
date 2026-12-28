@@ -9,6 +9,7 @@ import {
   DialogTitle,
   Input,
   Label,
+  Switch,
   Tooltip,
 } from '@fluentui/react-components';
 import {
@@ -40,17 +41,26 @@ import {
   applyDueDateMyDayRule,
   getLocalTodayIsoDate,
   parseNaturalTaskInput,
+  type ServerCapabilities,
   type SmartListKey,
   type Task,
   type TaskList,
 } from '@todo/shared';
 import {
   clearStoredSession,
+  fetchBridgeToken,
   fetchCurrentUser,
+  fetchServerCapabilities,
   getApiBaseUrl,
+  getIcloudScriptName,
+  getIcloudSyncEnabled,
   loadStoredSession,
   logoutSession,
+  revokeBridgeToken,
+  rotateBridgeToken,
   setApiBaseUrl,
+  setIcloudScriptName,
+  setIcloudSyncEnabled,
   type StoredSession,
 } from './auth/authClient';
 import { AuthScreen } from './components/AuthScreen';
@@ -202,6 +212,18 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
   const [apiBaseInput, setApiBaseInput] = useState(() => getApiBaseUrl());
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
+  const [serverCapabilities, setServerCapabilities] = useState<ServerCapabilities>({
+    deployment: 'unknown',
+    maxAttachmentBytes: 700 * 1024,
+    features: { icloudSync: false },
+  });
+  const [icloudEnabled, setIcloudEnabled] = useState(() => getIcloudSyncEnabled(session.user.id));
+  const [icloudScriptName, setIcloudScriptNameState] = useState(() =>
+    getIcloudScriptName(session.user.id),
+  );
+  const [bridgeToken, setBridgeToken] = useState<string>('');
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
 
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'error'>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -644,9 +666,91 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     }
   }
 
+  const refreshCapabilities = useCallback(async () => {
+    const caps = await fetchServerCapabilities();
+    setServerCapabilities(caps);
+  }, []);
+
+  useEffect(() => {
+    void refreshCapabilities();
+  }, [refreshCapabilities]);
+
+  useEffect(() => {
+    if (!syncDialogOpen) return;
+    void refreshCapabilities();
+  }, [syncDialogOpen, refreshCapabilities]);
+
+  useEffect(() => {
+    if (!syncDialogOpen || !serverCapabilities.features.icloudSync || !icloudEnabled) {
+      return;
+    }
+    let cancelled = false;
+    setBridgeBusy(true);
+    setBridgeError(null);
+    void fetchBridgeToken(session.token)
+      .then((tok) => {
+        if (!cancelled) setBridgeToken(tok);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setBridgeError(err instanceof Error ? err.message : '获取 iCloud Bridge Token 失败');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setBridgeBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [syncDialogOpen, serverCapabilities.features.icloudSync, icloudEnabled, session.token]);
+
+  function handleToggleIcloud(checked: boolean) {
+    setIcloudEnabled(checked);
+    setIcloudSyncEnabled(session.user.id, checked);
+    setBridgeError(null);
+  }
+
+  async function handleRotateBridgeToken() {
+    setBridgeBusy(true);
+    setBridgeError(null);
+    try {
+      const next = await rotateBridgeToken(session.token);
+      setBridgeToken(next);
+      showToast('已重新生成 iCloud Bridge Token，请同步更新 iPhone Scriptable 脚本');
+    } catch (err) {
+      setBridgeError(err instanceof Error ? err.message : '重置 Token 失败');
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  async function handleRevokeBridgeToken() {
+    setBridgeBusy(true);
+    setBridgeError(null);
+    try {
+      await revokeBridgeToken(session.token);
+      setBridgeToken('');
+      setIcloudEnabled(false);
+      setIcloudSyncEnabled(session.user.id, false);
+      showToast('已停用 iCloud Bridge Token 并关闭同步');
+    } catch (err) {
+      setBridgeError(err instanceof Error ? err.message : '停用 Token 失败');
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  function handleTriggerIcloudScriptable() {
+    const scriptName = (icloudScriptName.trim() || 'SyncMSToDo');
+    const returnUrl = encodeURIComponent(window.location.href);
+    window.location.href = `scriptable:///run/${encodeURIComponent(scriptName)}?returnUrl=${returnUrl}`;
+  }
+
   function handleSaveSyncSettings() {
     setApiBaseUrl(apiBaseInput);
+    setIcloudScriptName(session.user.id, icloudScriptName);
     setSyncDialogOpen(false);
+    void refreshCapabilities();
     void performSync({ silent: false });
   }
 
@@ -1030,6 +1134,18 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               </>
             )}
 
+            {serverCapabilities.features.icloudSync && icloudEnabled && (
+              <button
+                id="btn-header-icloud-sync"
+                type="button"
+                className="header-list-btn"
+                title="在 iPhone 上唤起 Scriptable 与 iCloud 提醒事项同步"
+                onClick={handleTriggerIcloudScriptable}
+              >
+                <ArrowSync20Regular /> iCloud 同步
+              </button>
+            )}
+
             <div className="theme-picker-row" aria-label="切换背景主题">
               {THEME_PALETTES.map((p) => (
                 <button
@@ -1254,13 +1370,127 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             <DialogTitle>账号与系统设置</DialogTitle>
             <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
-                <Label size="small">当前账号</Label>
+                <Label size="small">当前账号与后端版本</Label>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
                   {session.user.displayName}（@{session.user.username}）
                 </div>
                 <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>
+                  后端模式：
+                  {serverCapabilities.deployment === 'self-hosted-node-sqlite'
+                    ? '自有服务器版（Node 22 + SQLite）'
+                    : serverCapabilities.deployment === 'cloudflare-workers-d1'
+                      ? 'Cloudflare Workers + D1 版'
+                      : '已连接服务端'}
+                  {' · '}
+                  单附件上限{' '}
+                  {serverCapabilities.maxAttachmentBytes >= 1024 * 1024
+                    ? `${Math.round(serverCapabilities.maxAttachmentBytes / (1024 * 1024))} MB`
+                    : `${Math.round(serverCapabilities.maxAttachmentBytes / 1024)} KB`}
+                </div>
+                <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>
                   同步策略：每次新增 / 修改 / 结束任务时立即自动同步；打开应用自动刷新，之后每 30 分钟定时刷新。
                 </div>
+              </div>
+
+              <div
+                style={{
+                  border: '1px solid #edebe9',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  background: '#faf9f8',
+                }}
+              >
+                <Label size="small">iCloud 提醒事项同步（可选模块）</Label>
+                {!serverCapabilities.features.icloudSync ? (
+                  <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4, lineHeight: 1.5 }}>
+                    当前服务端未开启 iCloud 桥接（默认关闭，不影响正常多端同步）。
+                    <br />
+                    如需开启，请在 Cloudflare Workers 环境变量或自有服务器 <code>.env</code> 中设置{' '}
+                    <code>ENABLE_ICLOUD_SYNC=true</code> 后重启或重新部署。
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                    <Switch
+                      id="switch-icloud-sync"
+                      checked={icloudEnabled}
+                      onChange={(_, data) => handleToggleIcloud(data.checked)}
+                      label={icloudEnabled ? '已启用 iCloud 提醒事项同步' : '未启用（点击开启）'}
+                    />
+                    {icloudEnabled && (
+                      <>
+                        <div style={{ fontSize: 12, color: '#605e5c' }}>
+                          服务端地址：<code>{getApiBaseUrl() || window.location.origin}</code>
+                        </div>
+                        <div>
+                          <Label htmlFor="input-bridge-token" size="small">
+                            专属 iOS Scriptable Bridge Token
+                          </Label>
+                          <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                            <Input
+                              id="input-bridge-token"
+                              readOnly
+                              value={bridgeBusy ? '正在获取...' : bridgeToken}
+                              style={{ flex: 1, fontFamily: 'monospace', fontSize: 12 }}
+                            />
+                            <Button
+                              size="small"
+                              appearance="secondary"
+                              disabled={!bridgeToken || bridgeBusy}
+                              onClick={() => {
+                                void navigator.clipboard.writeText(bridgeToken);
+                                showToast('已复制 iCloud Bridge Token');
+                              }}
+                            >
+                              复制
+                            </Button>
+                          </div>
+                          {bridgeError && (
+                            <div style={{ color: '#a4262c', fontSize: 12, marginTop: 4 }}>
+                              {bridgeError}
+                            </div>
+                          )}
+                          <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                            <Button
+                              size="small"
+                              appearance="secondary"
+                              disabled={bridgeBusy}
+                              onClick={() => void handleRotateBridgeToken()}
+                            >
+                              重新生成 Token
+                            </Button>
+                            <Button
+                              size="small"
+                              appearance="subtle"
+                              disabled={bridgeBusy}
+                              onClick={() => void handleRevokeBridgeToken()}
+                            >
+                              停用并关闭
+                            </Button>
+                            <Button
+                              size="small"
+                              appearance="primary"
+                              onClick={handleTriggerIcloudScriptable}
+                            >
+                              在 iPhone 唤起同步
+                            </Button>
+                          </div>
+                        </div>
+                        <div>
+                          <Label htmlFor="input-icloud-script-name" size="small">
+                            Scriptable 脚本名称（默认 SyncMSToDo）
+                          </Label>
+                          <Input
+                            id="input-icloud-script-name"
+                            value={icloudScriptName}
+                            onChange={(_, data) => setIcloudScriptNameState(data.value)}
+                            placeholder="SyncMSToDo"
+                            style={{ width: '100%', marginTop: 4 }}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div>

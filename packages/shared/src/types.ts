@@ -25,6 +25,8 @@ export interface TaskList {
   themeColor: string;
   groupId: string | null;
   isSystemDefault: boolean;
+  /** Optional Apple Reminders Calendar identifier when iCloud bridge is enabled */
+  appleCalendarId?: string | null;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -70,6 +72,8 @@ export interface Task {
   recurrence: RecurrenceRule | null;
   steps: TaskStep[];
   attachments?: TaskAttachmentMeta[];
+  /** Optional Apple Reminder identifier when iCloud bridge is enabled */
+  appleReminderId?: string | null;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -89,4 +93,60 @@ export interface SyncDeltaResponse {
   groups: ListGroup[];
   tasks: Task[];
   attachments?: TaskAttachmentMeta[];
+}
+
+export interface AppleReminderListPayload {
+  appleCalendarId: string;
+  title: string;
+  colorHex?: string | null;
+}
+
+export interface AppleReminderPayload {
+  appleReminderId: string;
+  appleCalendarId: string;
+  title: string;
+  notes: string;
+  isCompleted: boolean;
+  completedAt: string | null;
+  /** EventKit priority: 0 = none, 1..4 = high, 5 = medium, 6..9 = low */
+  priority: number;
+  dueDate: string | null;
+  dueHasTime: boolean;
+  updatedAt: string;
+  isDeleted?: boolean;
+}
+
+export interface BridgeSyncRequest {
+  deviceId: string;
+  lastSyncedAt: string | null;
+  lists: AppleReminderListPayload[];
+  reminders: AppleReminderPayload[];
+}
+
+export interface BridgeSyncAction {
+  action: 'upsert_reminder' | 'delete_reminder';
+  taskId: string;
+  listId?: string;
+  appleReminderId?: string | null;
+  appleCalendarId?: string | null;
+  payload?: AppleReminderPayload & { listTitle?: string };
+}
+
+export interface BridgeSyncResponse {
+  serverTime: string;
+  actions: BridgeSyncAction[];
+  stats: {
+    listsImported: number;
+    tasksCreated: number;
+    tasksUpdated: number;
+    actionsDispatched: number;
+  };
+}
+
+export interface ServerCapabilities {
+  deployment: 'cloudflare-workers-d1' | 'self-hosted-node-sqlite' | string;
+  maxAttachmentBytes: number;
+  features: {
+    icloudSync: boolean;
+  };
 }

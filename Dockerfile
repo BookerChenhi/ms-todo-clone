@@ -27,6 +27,7 @@ ENV HOST=0.0.0.0
 ENV DATA_DIR=/app/data
 ENV WEB_DIST_DIR=/app/apps/web/dist
 ENV MAX_ATTACHMENT_MB=25
+ENV ENABLE_ICLOUD_SYNC=false
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/server/node_modules ./apps/server/node_modules
