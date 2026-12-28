@@ -1,0 +1,383 @@
+use crate::{config::DesktopConfig, wallpaper::BackgroundSample};
+
+/// Builds a self-contained JS snippet that injects/updates adaptive Desktop Stick CSS
+/// inside the WebView2 page (works with both Cloudflare Pages and Self-Hosted servers).
+pub fn build_stick_eval_script(
+    cfg: &DesktopConfig,
+    sample: &BackgroundSample,
+    hotkey_label: &str,
+) -> String {
+    if !cfg.stick_mode {
+        return r#"
+(function () {
+  document.documentElement.removeAttribute('data-desktop-stick');
+  document.documentElement.removeAttribute('data-stick-tone');
+  var styleEl = document.getElementById('ms-todo-desktop-stick-style');
+  if (styleEl) styleEl.remove();
+  var hintEl = document.getElementById('ms-todo-stick-hint');
+  if (hintEl) hintEl.remove();
+})();
+"#
+        .to_string();
+    }
+
+    let opacity = cfg.stick_opacity.clamp(35, 100);
+    let is_opaque = opacity >= 98;
+    let is_dark = sample.is_dark_bg;
+    let busy_boost: f32 = if sample.is_busy { 0.11 } else { 0.0 };
+
+    // Normalized transparency ratio: 0.0 (ultra transparent) .. 1.0 (solid)
+    let level = (opacity as f32) / 100.0;
+
+    let css = if is_opaque {
+        let border_col = if is_dark {
+            "rgba(255, 255, 255, 0.18)"
+        } else {
+            "rgba(0, 0, 0, 0.14)"
+        };
+        format!(
+            r#"
+html[data-desktop-stick="true"] body {{
+  overflow: hidden !important;
+  user-select: none;
+}}
+html[data-desktop-stick="true"] input,
+html[data-desktop-stick="true"] textarea {{
+  user-select: text;
+}}
+html[data-desktop-stick="true"] .todo-shell {{
+  border: 1px solid {border_col} !important;
+  border-radius: 10px !important;
+  overflow: hidden !important;
+}}
+#ms-todo-stick-hint {{
+  position: fixed;
+  top: 6px;
+  right: 10px;
+  z-index: 9999;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.42);
+  color: rgba(255, 255, 255, 0.92);
+  pointer-events: none;
+  opacity: 0.38;
+  transition: opacity 0.2s ease;
+  backdrop-filter: blur(8px);
+}}
+html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
+  opacity: 0.92;
+}}
+"#
+        )
+    } else if is_dark {
+        // Dark desktop wallpaper -> frosted dark tinted veil + crisp white text with dark shadow
+        let tint_r = ((sample.r as f32) * 0.24).round() as u8;
+        let tint_g = ((sample.g as f32) * 0.24).round() as u8;
+        let tint_b = ((sample.b as f32) * 0.24).round() as u8;
+
+        let main_alpha = ((level - 0.30).clamp(0.08, 0.72) + busy_boost).min(0.84);
+        let side_alpha = (main_alpha + 0.12).min(0.88);
+        let card_alpha = ((level - 0.14).clamp(0.26, 0.78) + busy_boost).min(0.88);
+        let card_hover_alpha = (card_alpha + 0.10).min(0.94);
+        let detail_alpha = (side_alpha + 0.08).min(0.94);
+
+        format!(
+            r#"
+html[data-desktop-stick="true"],
+html[data-desktop-stick="true"] body,
+html[data-desktop-stick="true"] #root,
+html[data-desktop-stick="true"] #root > div,
+html[data-desktop-stick="true"] .fui-FluentProvider {{
+  background: transparent !important;
+  background-color: transparent !important;
+}}
+html[data-desktop-stick="true"] .todo-shell {{
+  background: rgba({tint_r}, {tint_g}, {tint_b}, {main_alpha:.2}) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  --todo-text-primary: #ffffff;
+  --todo-text-secondary: rgba(255, 255, 255, 0.80);
+  --todo-accent: #7cc4ff;
+  --todo-danger: #ff8f8f;
+  --todo-border: rgba(255, 255, 255, 0.14);
+  --todo-sidebar-bg: rgba({tint_r}, {tint_g}, {tint_b}, {side_alpha:.2});
+  --todo-sidebar-hover: rgba(255, 255, 255, 0.12);
+  --todo-sidebar-active: rgba(124, 196, 255, 0.22);
+  --todo-surface: rgba(18, 22, 30, {card_alpha:.2});
+  --todo-surface-subtle: rgba(14, 18, 26, {detail_alpha:.2});
+}}
+html[data-desktop-stick="true"] .todo-sidebar {{
+  background: rgba({tint_r}, {tint_g}, {tint_b}, {side_alpha:.2}) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  backdrop-filter: blur(12px);
+}}
+html[data-desktop-stick="true"] .todo-sidebar *,
+html[data-desktop-stick="true"] .todo-sidebar button {{
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}}
+html[data-desktop-stick="true"] .todo-sidebar input {{
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.10) !important;
+}}
+html[data-desktop-stick="true"] .todo-sidebar input::placeholder {{
+  color: rgba(255, 255, 255, 0.65) !important;
+}}
+html[data-desktop-stick="true"] .todo-main {{
+  background: transparent !important;
+}}
+html[data-desktop-stick="true"] .todo-main-header,
+html[data-desktop-stick="true"] .todo-list-title,
+html[data-desktop-stick="true"] .todo-list-subtitle {{
+  color: #ffffff !important;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.78) !important;
+}}
+html[data-desktop-stick="true"] .task-row {{
+  background: rgba(16, 20, 28, {card_alpha:.2}) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22) !important;
+  backdrop-filter: blur(10px);
+}}
+html[data-desktop-stick="true"] .task-row:hover {{
+  background: rgba(22, 28, 38, {card_hover_alpha:.2}) !important;
+}}
+html[data-desktop-stick="true"] .task-row.selected {{
+  background: rgba(34, 52, 78, {card_hover_alpha:.2}) !important;
+  box-shadow: inset 0 0 0 1.5px #7cc4ff !important;
+}}
+html[data-desktop-stick="true"] .task-title {{
+  color: #ffffff !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
+}}
+html[data-desktop-stick="true"] .task-title.completed {{
+  color: rgba(255, 255, 255, 0.62) !important;
+}}
+html[data-desktop-stick="true"] .task-meta,
+html[data-desktop-stick="true"] .task-star-btn {{
+  color: rgba(255, 255, 255, 0.80) !important;
+}}
+html[data-desktop-stick="true"] .task-meta-item.reminder-chip,
+html[data-desktop-stick="true"] .task-star-btn.important {{
+  color: #7cc4ff !important;
+}}
+html[data-desktop-stick="true"] .task-check-btn {{
+  border-color: rgba(255, 255, 255, 0.78) !important;
+}}
+html[data-desktop-stick="true"] .add-task-box {{
+  background: rgba(16, 20, 28, {card_hover_alpha:.2}) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  backdrop-filter: blur(12px);
+}}
+html[data-desktop-stick="true"] .add-task-input {{
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .add-task-input::placeholder {{
+  color: rgba(255, 255, 255, 0.70) !important;
+}}
+html[data-desktop-stick="true"] .add-task-tools button {{
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail,
+html[data-desktop-stick="true"] .detail-topbar {{
+  background: rgba(16, 20, 28, {detail_alpha:.2}) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  backdrop-filter: blur(14px);
+}}
+html[data-desktop-stick="true"] .todo-detail .detail-card,
+html[data-desktop-stick="true"] .todo-detail textarea,
+html[data-desktop-stick="true"] .todo-detail input {{
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail button,
+html[data-desktop-stick="true"] .todo-detail label {{
+  color: rgba(255, 255, 255, 0.90) !important;
+}}
+#ms-todo-stick-hint {{
+  position: fixed;
+  top: 6px;
+  right: 10px;
+  z-index: 9999;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.52);
+  color: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+  opacity: 0.35;
+  transition: opacity 0.2s ease;
+  backdrop-filter: blur(8px);
+}}
+html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
+  opacity: 0.92;
+}}
+"#
+        )
+    } else {
+        // Light desktop wallpaper -> airy light glass veil + deep charcoal text with white halo
+        let tint_r = (255.0 - (255.0 - sample.r as f32) * 0.14).round() as u8;
+        let tint_g = (255.0 - (255.0 - sample.g as f32) * 0.14).round() as u8;
+        let tint_b = (255.0 - (255.0 - sample.b as f32) * 0.14).round() as u8;
+
+        let main_alpha = ((level - 0.26).clamp(0.14, 0.76) + busy_boost).min(0.86);
+        let side_alpha = (main_alpha + 0.14).min(0.92);
+        let card_alpha = ((level - 0.08).clamp(0.42, 0.86) + busy_boost).min(0.92);
+        let card_hover_alpha = (card_alpha + 0.08).min(0.96);
+        let detail_alpha = (side_alpha + 0.06).min(0.96);
+
+        format!(
+            r#"
+html[data-desktop-stick="true"],
+html[data-desktop-stick="true"] body,
+html[data-desktop-stick="true"] #root,
+html[data-desktop-stick="true"] #root > div,
+html[data-desktop-stick="true"] .fui-FluentProvider {{
+  background: transparent !important;
+  background-color: transparent !important;
+}}
+html[data-desktop-stick="true"] .todo-shell {{
+  background: rgba({tint_r}, {tint_g}, {tint_b}, {main_alpha:.2}) !important;
+  border: 1px solid rgba(18, 21, 28, 0.14) !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  --todo-text-primary: #12151c;
+  --todo-text-secondary: #3b404c;
+  --todo-accent: #0f54c0;
+  --todo-danger: #b51f15;
+  --todo-border: rgba(18, 21, 28, 0.12);
+  --todo-sidebar-bg: rgba({tint_r}, {tint_g}, {tint_b}, {side_alpha:.2});
+  --todo-sidebar-hover: rgba(18, 21, 28, 0.07);
+  --todo-sidebar-active: rgba(15, 84, 192, 0.14);
+}}
+html[data-desktop-stick="true"] .todo-sidebar {{
+  background: rgba({tint_r}, {tint_g}, {tint_b}, {side_alpha:.2}) !important;
+  border-right: 1px solid rgba(18, 21, 28, 0.12) !important;
+  color: #12151c !important;
+  backdrop-filter: blur(12px);
+}}
+html[data-desktop-stick="true"] .todo-sidebar *,
+html[data-desktop-stick="true"] .todo-sidebar button {{
+  color: #12151c;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.78);
+}}
+html[data-desktop-stick="true"] .todo-main {{
+  background: transparent !important;
+}}
+html[data-desktop-stick="true"] .todo-main-header,
+html[data-desktop-stick="true"] .todo-list-title,
+html[data-desktop-stick="true"] .todo-list-subtitle {{
+  color: #12151c !important;
+  text-shadow: 0 1px 3px rgba(255, 255, 255, 0.90) !important;
+}}
+html[data-desktop-stick="true"] .header-list-btn,
+html[data-desktop-stick="true"] .completed-toggle {{
+  background: rgba(255, 255, 255, 0.68) !important;
+  color: #12151c !important;
+  border: 1px solid rgba(18, 21, 28, 0.14) !important;
+}}
+html[data-desktop-stick="true"] .empty-state-hint {{
+  background: rgba(255, 255, 255, 0.72) !important;
+  color: #12151c !important;
+  border: 1px solid rgba(18, 21, 28, 0.12) !important;
+}}
+html[data-desktop-stick="true"] .task-row {{
+  background: rgba(255, 255, 255, {card_alpha:.2}) !important;
+  border: 1px solid rgba(18, 21, 28, 0.12) !important;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.08) !important;
+  backdrop-filter: blur(10px);
+}}
+html[data-desktop-stick="true"] .task-row:hover {{
+  background: rgba(255, 255, 255, {card_hover_alpha:.2}) !important;
+}}
+html[data-desktop-stick="true"] .task-row.selected {{
+  background: rgba(232, 242, 255, {card_hover_alpha:.2}) !important;
+  box-shadow: inset 0 0 0 1.5px #0f54c0 !important;
+}}
+html[data-desktop-stick="true"] .task-title {{
+  color: #12151c !important;
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.65);
+}}
+html[data-desktop-stick="true"] .task-meta {{
+  color: #3b404c !important;
+}}
+html[data-desktop-stick="true"] .add-task-box {{
+  background: rgba(255, 255, 255, {card_hover_alpha:.2}) !important;
+  border: 1px solid rgba(18, 21, 28, 0.18) !important;
+  backdrop-filter: blur(12px);
+}}
+html[data-desktop-stick="true"] .add-task-input {{
+  color: #12151c !important;
+}}
+html[data-desktop-stick="true"] .todo-detail,
+html[data-desktop-stick="true"] .detail-topbar {{
+  background: rgba(250, 251, 253, {detail_alpha:.2}) !important;
+  color: #12151c !important;
+  backdrop-filter: blur(14px);
+}}
+#ms-todo-stick-hint {{
+  position: fixed;
+  top: 6px;
+  right: 10px;
+  z-index: 9999;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.80);
+  color: #12151c;
+  border: 1px solid rgba(18, 21, 28, 0.15);
+  pointer-events: none;
+  opacity: 0.42;
+  transition: opacity 0.2s ease;
+  backdrop-filter: blur(8px);
+}}
+html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
+  opacity: 0.94;
+}}
+"#
+        )
+    };
+
+    let tone_attr = if is_dark { "dark-bg" } else { "light-bg" };
+    let hint_text = format!(
+        "📌 已贴桌锁定 · {} 退出 · {}%",
+        if hotkey_label.is_empty() {
+            "托盘菜单"
+        } else {
+            hotkey_label
+        },
+        opacity
+    );
+
+    let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_string());
+    let hint_json = serde_json::to_string(&hint_text).unwrap_or_else(|_| "\"\"".to_string());
+
+    format!(
+        r#"
+(function () {{
+  document.documentElement.setAttribute('data-desktop-stick', 'true');
+  document.documentElement.setAttribute('data-stick-tone', '{tone_attr}');
+  var styleEl = document.getElementById('ms-todo-desktop-stick-style');
+  if (!styleEl) {{
+    styleEl = document.createElement('style');
+    styleEl.id = 'ms-todo-desktop-stick-style';
+    document.head.appendChild(styleEl);
+  }}
+  styleEl.textContent = {css_json};
+
+  var hintEl = document.getElementById('ms-todo-stick-hint');
+  if (!hintEl) {{
+    hintEl = document.createElement('div');
+    hintEl.id = 'ms-todo-stick-hint';
+    document.body.appendChild(hintEl);
+  }}
+  hintEl.textContent = {hint_json};
+}})();
+"#
+    )
+}
