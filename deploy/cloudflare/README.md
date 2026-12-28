@@ -68,7 +68,8 @@ pnpm deploy:cf
 
 ```bash
 pnpm --filter @todo/web build
-npx esbuild apps/worker/src/index.ts --bundle --format=esm --outfile=apps/web/dist/_worker.js
+pnpm --filter @todo/worker build
+cp apps/worker/dist/index.js apps/web/dist/_worker.js
 wrangler pages deploy apps/web/dist --project-name <你的Pages项目名>
 ```
 
