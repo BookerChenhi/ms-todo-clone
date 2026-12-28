@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-send-native-notification-cmd"
+description = "Enables the send_native_notification_cmd command without any pre-configured scope."
+commands.allow = ["send_native_notification_cmd"]
+
+[[permission]]
+identifier = "deny-send-native-notification-cmd"
+description = "Denies the send_native_notification_cmd command without any pre-configured scope."
+commands.deny = ["send_native_notification_cmd"]

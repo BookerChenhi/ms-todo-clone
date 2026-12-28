@@ -71,14 +71,28 @@ export async function resampleDesktopWallpaper(): Promise<DesktopAppState | null
   return await invoke<DesktopAppState>('resample_wallpaper_cmd');
 }
 
-export async function sendDesktopNotification(title: string, body: string): Promise<boolean> {
+export interface DesktopNotifyResult {
+  ok: boolean;
+  error?: string;
+}
+
+export async function sendDesktopNotification(
+  title: string,
+  body: string,
+): Promise<DesktopNotifyResult> {
   const invoke = getTauriInvoke();
-  if (!invoke) return false;
+  if (!invoke) return { ok: false, error: '当前不在桌面客户端环境中' };
   try {
     await invoke<void>('send_native_notification_cmd', { title, body });
-    return true;
-  } catch {
-    return false;
+    return { ok: true };
+  } catch (err) {
+    const msg =
+      typeof err === 'string'
+        ? err
+        : err instanceof Error
+          ? err.message
+          : JSON.stringify(err);
+    return { ok: false, error: msg || 'Windows 原生通知调用失败' };
   }
 }
 

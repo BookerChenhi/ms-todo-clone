@@ -123,6 +123,102 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the check_for_updates_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-for-updates-cmd",
+          "markdownDescription": "Enables the check_for_updates_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_desktop_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-desktop-state",
+          "markdownDescription": "Enables the get_desktop_state command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the install_update_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-install-update-cmd",
+          "markdownDescription": "Enables the install_update_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the resample_wallpaper_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resample-wallpaper-cmd",
+          "markdownDescription": "Enables the resample_wallpaper_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the send_native_notification_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-send-native-notification-cmd",
+          "markdownDescription": "Enables the send_native_notification_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_color_mode_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-color-mode-cmd",
+          "markdownDescription": "Enables the set_color_mode_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_stick_opacity_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-stick-opacity-cmd",
+          "markdownDescription": "Enables the set_stick_opacity_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the toggle_stick_mode_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-toggle-stick-mode-cmd",
+          "markdownDescription": "Enables the toggle_stick_mode_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_for_updates_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-for-updates-cmd",
+          "markdownDescription": "Denies the check_for_updates_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_desktop_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-desktop-state",
+          "markdownDescription": "Denies the get_desktop_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_update_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-install-update-cmd",
+          "markdownDescription": "Denies the install_update_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resample_wallpaper_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resample-wallpaper-cmd",
+          "markdownDescription": "Denies the resample_wallpaper_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the send_native_notification_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-send-native-notification-cmd",
+          "markdownDescription": "Denies the send_native_notification_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_color_mode_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-color-mode-cmd",
+          "markdownDescription": "Denies the set_color_mode_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_stick_opacity_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-stick-opacity-cmd",
+          "markdownDescription": "Denies the set_stick_opacity_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the toggle_stick_mode_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-toggle-stick-mode-cmd",
+          "markdownDescription": "Denies the toggle_stick_mode_cmd command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

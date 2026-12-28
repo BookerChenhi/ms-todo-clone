@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resample-wallpaper-cmd"
+description = "Enables the resample_wallpaper_cmd command without any pre-configured scope."
+commands.allow = ["resample_wallpaper_cmd"]
+
+[[permission]]
+identifier = "deny-resample-wallpaper-cmd"
+description = "Denies the resample_wallpaper_cmd command without any pre-configured scope."
+commands.deny = ["resample_wallpaper_cmd"]

@@ -414,6 +414,7 @@ pub fn run() {
             broadcast_state_to_webview(app);
         })
         .setup(|app| {
+            notify::init_windows_aumid();
             let app_handle = app.handle().clone();
             let loaded_cfg = load_config(&app_handle);
             {
@@ -768,3 +769,55 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running ms-todo-clone desktop application");
 }
+
+#[cfg(test)]
+mod tests {
+    use tauri::ipc::Origin;
+
+    const ALL_CUSTOM_COMMANDS: &[&str] = &[
+        "get_desktop_state",
+        "toggle_stick_mode_cmd",
+        "set_stick_opacity_cmd",
+        "set_color_mode_cmd",
+        "resample_wallpaper_cmd",
+        "send_native_notification_cmd",
+        "check_for_updates_cmd",
+        "install_update_cmd",
+    ];
+
+    #[test]
+    fn acl_allows_all_custom_commands_on_local_and_remote_origins() {
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let authority = context.runtime_authority_mut();
+
+        let remote_urls = [
+            "https://my-ms-todo.pages.dev/",
+            "https://my-ms-todo.pages.dev/index.html",
+            "https://todo.example.com/",
+            "http://localhost:3000/",
+            "http://127.0.0.1:8788/",
+            "http://192.168.1.100:3000/",
+        ];
+
+        for cmd in ALL_CUSTOM_COMMANDS {
+            assert!(
+                authority
+                    .resolve_access(cmd, "main", "main", &Origin::Local)
+                    .is_some(),
+                "Command `{cmd}` MUST be allowed on Origin::Local"
+            );
+
+            for raw_url in remote_urls {
+                let url = tauri::Url::parse(raw_url).expect("valid url");
+                let origin = Origin::Remote { url };
+                assert!(
+                    authority
+                        .resolve_access(cmd, "main", "main", &origin)
+                        .is_some(),
+                    "Command `{cmd}` MUST be allowed on remote origin `{raw_url}`"
+                );
+            }
+        }
+    }
+}
+

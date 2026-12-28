@@ -121,7 +121,7 @@ function saveNotifiedSet(set: Set<string>): void {
   }
 }
 
-export async function sendTestPushNotification(): Promise<boolean> {
+export async function sendTestPushNotification(): Promise<{ ok: boolean; error?: string }> {
   const lang = getSavedLanguage();
   const title = lang === 'en' ? 'To Do Test Reminder' : 'To Do 测试通知';
   const body =
@@ -136,9 +136,12 @@ export async function sendTestPushNotification(): Promise<boolean> {
   }
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     new Notification(title, { body, icon: '/icon.svg' });
-    return true;
+    return { ok: true };
   }
-  return false;
+  return {
+    ok: false,
+    error: lang === 'en' ? 'Browser notifications not granted' : '尚未授予通知权限',
+  };
 }
 
 export function fireTaskPushNotification(task: Task, onSelectTask?: (taskId: string) => void): void {

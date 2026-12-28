@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-toggle-stick-mode-cmd"
+description = "Enables the toggle_stick_mode_cmd command without any pre-configured scope."
+commands.allow = ["toggle_stick_mode_cmd"]
+
+[[permission]]
+identifier = "deny-toggle-stick-mode-cmd"
+description = "Denies the toggle_stick_mode_cmd command without any pre-configured scope."
+commands.deny = ["toggle_stick_mode_cmd"]

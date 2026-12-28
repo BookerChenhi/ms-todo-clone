@@ -901,6 +901,12 @@ function TodoWorkspace({
     }
   }, [syncDialogOpen, refreshCapabilities]);
 
+  function formatIpcError(err: unknown, fallback: string): string {
+    if (typeof err === 'string' && err.trim()) return err;
+    if (err instanceof Error && err.message.trim()) return err.message;
+    return fallback;
+  }
+
   async function handleToggleDesktopStick() {
     try {
       const next = await toggleDesktopStickMode();
@@ -917,25 +923,37 @@ function TodoWorkspace({
         );
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '切换桌面贴纸模式失败', 3500);
+      showToast(formatIpcError(err, '切换桌面贴纸模式失败'), 4000);
     }
   }
 
   async function handleDesktopOpacity(opacity: number) {
-    const next = await setDesktopStickOpacity(opacity);
-    if (next) setDesktopState(next);
+    try {
+      const next = await setDesktopStickOpacity(opacity);
+      if (next) setDesktopState(next);
+    } catch (err) {
+      showToast(formatIpcError(err, '切换贴桌透明度失败'), 4000);
+    }
   }
 
   async function handleDesktopColorMode(mode: DesktopColorMode) {
-    const next = await setDesktopColorMode(mode);
-    if (next) setDesktopState(next);
+    try {
+      const next = await setDesktopColorMode(mode);
+      if (next) setDesktopState(next);
+    } catch (err) {
+      showToast(formatIpcError(err, '切换壁纸自适应模式失败'), 4000);
+    }
   }
 
   async function handleResampleWallpaper() {
-    const next = await resampleDesktopWallpaper();
-    if (next) {
-      setDesktopState(next);
-      showToast(lang === 'en' ? 'Resampled desktop wallpaper' : '已重新识别桌面壁纸颜色');
+    try {
+      const next = await resampleDesktopWallpaper();
+      if (next) {
+        setDesktopState(next);
+        showToast(lang === 'en' ? 'Resampled desktop wallpaper' : '已重新识别桌面壁纸颜色');
+      }
+    } catch (err) {
+      showToast(formatIpcError(err, '重新识别桌面壁纸失败'), 4000);
     }
   }
 
@@ -953,7 +971,7 @@ function TodoWorkspace({
         );
       }
     } catch (err) {
-      setUpdateMessage(err instanceof Error ? err.message : '检查更新失败');
+      setUpdateMessage(formatIpcError(err, '检查更新失败'));
     } finally {
       setCheckingUpdate(false);
     }
@@ -967,7 +985,9 @@ function TodoWorkspace({
       await installDesktopUpdate(updateInfo.downloadUrl, updateInfo.expectedSha256);
     } catch (err) {
       setInstallingUpdate(false);
-      setUpdateMessage(err instanceof Error ? err.message : '自动更新失败，请前往 GitHub Releases 手动下载');
+      setUpdateMessage(
+        formatIpcError(err, '自动更新失败，请前往 GitHub Releases 手动下载'),
+      );
     }
   }
 
@@ -979,7 +999,7 @@ function TodoWorkspace({
     ]);
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '1.2.0',
+      version: '1.2.1',
       groups: groupsData,
       lists: listsData,
       tasks: tasksData,
@@ -2044,7 +2064,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.0'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.1'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -2119,13 +2139,15 @@ function TodoWorkspace({
                       size="small"
                       appearance="secondary"
                       onClick={() =>
-                        void sendTestPushNotification().then((ok) => {
+                        void sendTestPushNotification().then((res) => {
                           showToast(
-                            ok
+                            res.ok
                               ? t('settingsTestNotifSent')
-                              : lang === 'en'
-                                ? 'Notification failed'
-                                : '测试通知发送失败',
+                              : res.error ||
+                                  (lang === 'en'
+                                    ? 'Notification failed'
+                                    : '测试通知发送失败'),
+                            res.ok ? 2600 : 4500,
                           );
                         })
                       }

@@ -1,10 +1,30 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capability allowing local bundle and remote HTTPS self-hosted/CF origins to invoke safe desktop commands",
+  "description": "Default desktop capability allowing local bundle and remote HTTPS/HTTP self-hosted/CF origins to invoke desktop stick, notification, and updater commands",
+  "local": true,
   "windows": ["main"],
   "remote": {
-    "urls": ["https://*/*", "http://localhost:*/*", "http://127.0.0.1:*/*"]
+    "urls": [
+      "https://my-ms-todo.pages.dev",
+      "https://my-ms-todo.pages.dev/*",
+      "https://*",
+      "https://*/*",
+      "http://localhost:*/*",
+      "http://127.0.0.1:*/*",
+      "http://*:*/*"
+    ]
   },
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-get-desktop-state",
+    "allow-toggle-stick-mode-cmd",
+    "allow-set-stick-opacity-cmd",
+    "allow-set-color-mode-cmd",
+    "allow-resample-wallpaper-cmd",
+    "allow-send-native-notification-cmd",
+    "allow-check-for-updates-cmd",
+    "allow-install-update-cmd"
+  ]
 }
+
