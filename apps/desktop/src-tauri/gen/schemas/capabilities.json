@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default desktop capability for MS To Do Clone","local":true,"windows":["main"],"permissions":["core:default"]}}
+{"default":{"identifier":"default","description":"Default desktop capability allowing local bundle and remote HTTPS self-hosted/CF origins to invoke safe desktop commands","remote":{"urls":["https://*/*","http://localhost:*/*","http://127.0.0.1:*/*"]},"local":true,"windows":["main"],"permissions":["core:default"]}}

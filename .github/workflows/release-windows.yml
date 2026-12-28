@@ -30,21 +30,34 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
-          SETUP="releases/windows/ToDo-${VER}-x64-Setup.exe"
-          PORTABLE="releases/windows/ToDo-${VER}-Portable-x64.exe"
-          SUMS="releases/windows/SHA256SUMS.txt"
           NOTES_FILE="releases/windows/RELEASE_NOTES.md"
-
-          if [[ ! -f "$SETUP" || ! -f "$PORTABLE" ]]; then
-            echo "No prebuilt EXEs found for ${TAG}."
-            exit 1
+          SUMS="releases/windows/SHA256SUMS.txt"
+          FILES=(
+            "releases/windows/ToDo-${VER}-x64-Setup.exe"
+            "releases/windows/ToDo-${VER}-Portable-x64.exe"
+          )
+          if [[ -f "releases/windows/ToDo-Local-${VER}-x64-Setup.exe" ]]; then
+            FILES+=("releases/windows/ToDo-Local-${VER}-x64-Setup.exe")
+          fi
+          if [[ -f "releases/windows/ToDo-Local-${VER}-Portable-x64.exe" ]]; then
+            FILES+=("releases/windows/ToDo-Local-${VER}-Portable-x64.exe")
+          fi
+          if [[ -f "$SUMS" ]]; then
+            FILES+=("$SUMS")
           fi
 
+          for f in "${FILES[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "Missing expected release file: $f"
+              exit 1
+            fi
+          done
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$SETUP" "$PORTABLE" "$SUMS" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" "$SETUP" "$PORTABLE" "$SUMS" \
-              --title "Windows 桌面客户端 ${TAG}（桌面贴纸模式 & 壁纸自适应配色）" \
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "To Do Windows 客户端 ${TAG}（含云同步版 & 纯本地离线版 + 自动更新）" \
               --notes-file "$NOTES_FILE"
           fi
 

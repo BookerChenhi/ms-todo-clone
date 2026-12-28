@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   applePriorityToImportant,
   applyDueDateMyDayRule,
+  computeNextDueDate,
+  extractHashtags,
+  formatRecurrenceLabel,
   importantToApplePriority,
   mergeAppleReminderIntoTask,
   mergeTasksLww,
   parseNaturalTaskInput,
+  splitTextWithHashtags,
+  taskHasHashtag,
   type Task,
 } from './index.js';
 
@@ -198,5 +203,37 @@ describe('@todo/shared sync, NLP & My Day rules', () => {
     expect(merged.appleReminderId).toBe('apple-rem-1');
     expect(merged.myDayDate).toBe(baseTask.myDayDate);
     expect(merged.listId).toBe('list-work');
+  });
+
+  it('computes next due dates for daily, weekdays, weekly, custom daysOfWeek, monthly, and yearly recurrence', () => {
+    expect(computeNextDueDate('2026-12-28', { frequency: 'daily', interval: 1 })).toBe('2026-12-29');
+    expect(computeNextDueDate('2026-12-28', { frequency: 'daily', interval: 3 })).toBe('2026-12-31');
+    // 2026-12-25 is Friday -> weekdays jumps to Monday 2026-12-28
+    expect(computeNextDueDate('2026-12-25', { frequency: 'weekdays', interval: 1 })).toBe('2026-12-28');
+    expect(computeNextDueDate('2026-12-28', { frequency: 'weekly', interval: 2 })).toBe('2027-01-11');
+    // Custom weekly Mon(1)+Wed(3)+Fri(5) from Mon 2026-12-28 -> Wed 2026-12-30
+    expect(
+      computeNextDueDate('2026-12-28', { frequency: 'weekly', interval: 1, daysOfWeek: [1, 3, 5] }),
+    ).toBe('2026-12-30');
+    // Monthly clamps Jan 31 -> Feb 28
+    expect(computeNextDueDate('2026-01-31', { frequency: 'monthly', interval: 1 })).toBe('2026-02-28');
+    expect(computeNextDueDate('2026-12-28', { frequency: 'yearly', interval: 1 })).toBe('2027-12-28');
+    expect(formatRecurrenceLabel({ frequency: 'weekdays', interval: 1 }, 'zh')).toBe('工作日');
+    expect(formatRecurrenceLabel({ frequency: 'weekly', interval: 2 }, 'en')).toBe('Every 2 weeks');
+  });
+
+  it('extracts and splits MS To Do #hashtags only when preceded by start or whitespace', () => {
+    expect(extractHashtags('买牛奶 #购物 明天 #重要')).toEqual(['#购物', '#重要']);
+    expect(extractHashtags('#Work review #Q4-plan')).toEqual(['#Work', '#Q4-plan']);
+    // Must ignore C# or mid-word #
+    expect(extractHashtags('学习 C# 语言 foo#bar')).toEqual([]);
+    expect(taskHasHashtag({ title: '准备周报 #Work', notes: '' }, '#work')).toBe(true);
+
+    const segs = splitTextWithHashtags('联系客户 #项目A 确认报价');
+    expect(segs).toEqual([
+      { text: '联系客户 ', isTag: false },
+      { text: '#项目A', isTag: true, tag: '#项目A' },
+      { text: ' 确认报价', isTag: false },
+    ]);
   });
 });

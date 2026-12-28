@@ -1,7 +1,7 @@
 use crate::{config::DesktopConfig, wallpaper::BackgroundSample};
 
 /// Builds a self-contained JS snippet that injects/updates adaptive Desktop Stick CSS
-/// inside the WebView2 page (works with both Cloudflare Pages and Self-Hosted servers).
+/// inside the WebView2 page (works with Cloudflare Pages, Self-Hosted, and Pure Local builds).
 pub fn build_stick_eval_script(
     cfg: &DesktopConfig,
     sample: &BackgroundSample,
@@ -26,8 +26,23 @@ pub fn build_stick_eval_script(
     let is_dark = sample.is_dark_bg;
     let busy_boost: f32 = if sample.is_busy { 0.11 } else { 0.0 };
 
-    // Normalized transparency ratio: 0.0 (ultra transparent) .. 1.0 (solid)
     let level = (opacity as f32) / 100.0;
+
+    // Centered top hint pill so it NEVER overlaps the right-side Detail Drawer ✓ / × buttons!
+    let hint_pos_css = r#"
+  position: fixed;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  font-size: 11px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 0.2s ease;
+  backdrop-filter: blur(8px);
+"#;
 
     let css = if is_opaque {
         let border_col = if is_dark {
@@ -51,27 +66,18 @@ html[data-desktop-stick="true"] .todo-shell {{
   overflow: hidden !important;
 }}
 #ms-todo-stick-hint {{
-  position: fixed;
-  top: 6px;
-  right: 10px;
-  z-index: 9999;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.42);
+{hint_pos_css}
+  background: rgba(0, 0, 0, 0.45);
   color: rgba(255, 255, 255, 0.92);
-  pointer-events: none;
-  opacity: 0.38;
-  transition: opacity 0.2s ease;
-  backdrop-filter: blur(8px);
+  opacity: 0.35;
 }}
 html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
-  opacity: 0.92;
+  opacity: 0.88;
 }}
 "#
         )
     } else if is_dark {
-        // Dark desktop wallpaper -> frosted dark tinted veil + crisp white text with dark shadow
+        // Dark desktop wallpaper -> frosted dark tinted veil + crisp white text everywhere (including detail quick presets!)
         let tint_r = ((sample.r as f32) * 0.24).round() as u8;
         let tint_g = ((sample.g as f32) * 0.24).round() as u8;
         let tint_b = ((sample.b as f32) * 0.24).round() as u8;
@@ -80,7 +86,7 @@ html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
         let side_alpha = (main_alpha + 0.12).min(0.88);
         let card_alpha = ((level - 0.14).clamp(0.26, 0.78) + busy_boost).min(0.88);
         let card_hover_alpha = (card_alpha + 0.10).min(0.94);
-        let detail_alpha = (side_alpha + 0.08).min(0.94);
+        let detail_alpha = (side_alpha + 0.10).min(0.94);
 
         format!(
             r#"
@@ -98,10 +104,10 @@ html[data-desktop-stick="true"] .todo-shell {{
   border-radius: 12px !important;
   overflow: hidden !important;
   --todo-text-primary: #ffffff;
-  --todo-text-secondary: rgba(255, 255, 255, 0.80);
+  --todo-text-secondary: rgba(255, 255, 255, 0.82);
   --todo-accent: #7cc4ff;
   --todo-danger: #ff8f8f;
-  --todo-border: rgba(255, 255, 255, 0.14);
+  --todo-border: rgba(255, 255, 255, 0.16);
   --todo-sidebar-bg: rgba({tint_r}, {tint_g}, {tint_b}, {side_alpha:.2});
   --todo-sidebar-hover: rgba(255, 255, 255, 0.12);
   --todo-sidebar-active: rgba(124, 196, 255, 0.22);
@@ -157,7 +163,7 @@ html[data-desktop-stick="true"] .task-title.completed {{
 }}
 html[data-desktop-stick="true"] .task-meta,
 html[data-desktop-stick="true"] .task-star-btn {{
-  color: rgba(255, 255, 255, 0.80) !important;
+  color: rgba(255, 255, 255, 0.82) !important;
 }}
 html[data-desktop-stick="true"] .task-meta-item.reminder-chip,
 html[data-desktop-stick="true"] .task-star-btn.important {{
@@ -181,41 +187,119 @@ html[data-desktop-stick="true"] .add-task-tools button {{
   color: #ffffff !important;
 }}
 html[data-desktop-stick="true"] .todo-detail,
-html[data-desktop-stick="true"] .detail-topbar {{
+html[data-desktop-stick="true"] .detail-topbar,
+html[data-desktop-stick="true"] .detail-footer {{
   background: rgba(16, 20, 28, {detail_alpha:.2}) !important;
   color: #ffffff !important;
-  border-color: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
   backdrop-filter: blur(14px);
 }}
-html[data-desktop-stick="true"] .todo-detail .detail-card,
-html[data-desktop-stick="true"] .todo-detail textarea,
-html[data-desktop-stick="true"] .todo-detail input {{
-  background: rgba(255, 255, 255, 0.08) !important;
-  color: #ffffff !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
-}}
-html[data-desktop-stick="true"] .todo-detail button,
-html[data-desktop-stick="true"] .todo-detail label {{
+html[data-desktop-stick="true"] .detail-topbar-title {{
   color: rgba(255, 255, 255, 0.90) !important;
 }}
+html[data-desktop-stick="true"] .todo-detail .detail-card {{
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail textarea,
+html[data-desktop-stick="true"] .todo-detail input,
+html[data-desktop-stick="true"] .todo-detail .detail-date-input {{
+  background: rgba(255, 255, 255, 0.10) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  color-scheme: dark !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .detail-title-input,
+html[data-desktop-stick="true"] .todo-detail .detail-step-input {{
+  background: transparent !important;
+  border-color: transparent !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .detail-step-input:focus {{
+  background: rgba(255, 255, 255, 0.12) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail input::placeholder,
+html[data-desktop-stick="true"] .todo-detail textarea::placeholder {{
+  color: rgba(255, 255, 255, 0.58) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail label,
+html[data-desktop-stick="true"] .todo-detail .paste-hint {{
+  color: rgba(255, 255, 255, 0.88) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .preset-chip {{
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.26) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .preset-chip:hover {{
+  background: rgba(255, 255, 255, 0.26) !important;
+  border-color: #7cc4ff !important;
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .preset-chip.active {{
+  background: #2564cf !important;
+  border-color: #7cc4ff !important;
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .recurrence-custom-panel {{
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .recurrence-freq-select,
+html[data-desktop-stick="true"] .todo-detail .recurrence-interval-input {{
+  background: rgba(20, 24, 34, 0.85) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  color-scheme: dark !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .recurrence-weekday-btn {{
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.26) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .recurrence-weekday-btn.active {{
+  background: #2564cf !important;
+  border-color: #7cc4ff !important;
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .task-hashtag-chip {{
+  background: rgba(124, 196, 255, 0.22) !important;
+  color: #9cd4ff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .detail-action-btn {{
+  background: transparent !important;
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .detail-action-btn.active {{
+  color: #7cc4ff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .detail-step-delete-btn {{
+  background: transparent !important;
+  color: rgba(255, 255, 255, 0.75) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .attachment-item {{
+  background: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .attachment-name {{
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .attachment-size {{
+  color: rgba(255, 255, 255, 0.72) !important;
+}}
+html[data-desktop-stick="true"] .todo-detail .fui-Button {{
+  color: #ffffff !important;
+}}
 #ms-todo-stick-hint {{
-  position: fixed;
-  top: 6px;
-  right: 10px;
-  z-index: 9999;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.52);
+{hint_pos_css}
+  background: rgba(0, 0, 0, 0.56);
   color: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  pointer-events: none;
-  opacity: 0.35;
-  transition: opacity 0.2s ease;
-  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  opacity: 0.34;
 }}
 html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
-  opacity: 0.92;
+  opacity: 0.90;
 }}
 "#
         )
@@ -315,26 +399,18 @@ html[data-desktop-stick="true"] .add-task-input {{
   color: #12151c !important;
 }}
 html[data-desktop-stick="true"] .todo-detail,
-html[data-desktop-stick="true"] .detail-topbar {{
+html[data-desktop-stick="true"] .detail-topbar,
+html[data-desktop-stick="true"] .detail-footer {{
   background: rgba(250, 251, 253, {detail_alpha:.2}) !important;
   color: #12151c !important;
   backdrop-filter: blur(14px);
 }}
 #ms-todo-stick-hint {{
-  position: fixed;
-  top: 6px;
-  right: 10px;
-  z-index: 9999;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.80);
+{hint_pos_css}
+  background: rgba(255, 255, 255, 0.84);
   color: #12151c;
   border: 1px solid rgba(18, 21, 28, 0.15);
-  pointer-events: none;
   opacity: 0.42;
-  transition: opacity 0.2s ease;
-  backdrop-filter: blur(8px);
 }}
 html[data-desktop-stick="true"]:hover #ms-todo-stick-hint {{
   opacity: 0.94;

@@ -1,12 +1,16 @@
 [package]
 name = "ms-todo-clone-desktop"
-version = "1.1.0"
-description = "Windows desktop client mimicking Microsoft To Do with Desktop Stick mode"
+version = "1.2.0"
+description = "Windows desktop client mimicking Microsoft To Do with Desktop Stick mode, native notifications, and auto-updater"
 edition = "2021"
 
 [lib]
 name = "ms_todo_clone_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+local-edition = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -16,8 +20,11 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+winrt-notification = "0.5"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

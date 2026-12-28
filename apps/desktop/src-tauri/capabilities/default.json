@@ -1,7 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capability for MS To Do Clone",
+  "description": "Default desktop capability allowing local bundle and remote HTTPS self-hosted/CF origins to invoke safe desktop commands",
   "windows": ["main"],
+  "remote": {
+    "urls": ["https://*/*", "http://localhost:*/*", "http://127.0.0.1:*/*"]
+  },
   "permissions": ["core:default"]
 }

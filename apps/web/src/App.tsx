@@ -15,6 +15,7 @@ import {
 import {
   Add20Regular,
   Alert16Regular,
+  ArrowRepeatAll16Regular,
   ArrowSync20Regular,
   Attach16Regular,
   CalendarLtr20Regular,
@@ -39,8 +40,15 @@ import {
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   applyDueDateMyDayRule,
+  computeNextDueDate,
+  computeNextReminderAt,
+  extractTaskHashtags,
+  formatRecurrenceLabel,
   getLocalTodayIsoDate,
+  normalizeTag,
   parseNaturalTaskInput,
+  splitTextWithHashtags,
+  taskHasHashtag,
   type ServerCapabilities,
   type SmartListKey,
   type Task,
@@ -54,17 +62,21 @@ import {
   getApiBaseUrl,
   getIcloudScriptName,
   getIcloudSyncEnabled,
+  loadSavedAccounts,
   loadStoredSession,
   logoutSession,
+  removeSavedAccount,
   revokeBridgeToken,
   rotateBridgeToken,
   setApiBaseUrl,
   setIcloudScriptName,
   setIcloudSyncEnabled,
+  switchToSavedAccount,
   type StoredSession,
 } from './auth/authClient';
 import { AuthScreen } from './components/AuthScreen';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
+import { IS_LOCAL_OFFLINE_BUILD } from './config/appMode';
 import {
   ensureCleanSyncEpoch,
   ensureUserDefaultList,
@@ -73,16 +85,33 @@ import {
   markEntityDirty,
 } from './db/localDb';
 import {
+  checkDesktopUpdates,
+  getDesktopState,
+  installDesktopUpdate,
+  isDesktopApp,
+  resampleDesktopWallpaper,
+  setDesktopColorMode,
+  setDesktopStickOpacity,
+  subscribeDesktopState,
+  toggleDesktopStickMode,
+  type DesktopAppState,
+  type DesktopColorMode,
+  type DesktopUpdateInfo,
+} from './desktop/desktopBridge';
+import { translate, useAppLanguage } from './i18n';
+import {
   checkDueReminders,
   getNotificationPermission,
   playCompletionDing,
   requestNotificationPermission,
+  sendTestPushNotification,
 } from './notifications/reminderEngine';
 import { AuthExpiredError, runDeltaSync } from './sync/client';
 
 type ActiveView =
   | { kind: 'smart'; key: SmartListKey }
-  | { kind: 'list'; listId: string };
+  | { kind: 'list'; listId: string }
+  | { kind: 'tag'; tag: string };
 
 const THEME_PALETTES = [
   { id: 'cobalt', name: '经典蓝', bg: 'linear-gradient(180deg, #4E6BA6 0%, #5F7DB8 100%)', swatch: '#5370AC' },
@@ -141,11 +170,23 @@ function loadSavedViewThemes(): Record<string, string> {
   }
 }
 
+const LOCAL_OFFLINE_SESSION: StoredSession = {
+  token: 'local-offline',
+  user: {
+    id: 'local-offline',
+    username: 'local',
+    displayName: '本地离线版',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+};
+
 export function App() {
-  const [session, setSession] = useState<StoredSession | null>(() => loadStoredSession());
+  const [session, setSession] = useState<StoredSession | null>(() =>
+    IS_LOCAL_OFFLINE_BUILD ? LOCAL_OFFLINE_SESSION : loadStoredSession(),
+  );
 
   useEffect(() => {
-    if (!session) return;
+    if (IS_LOCAL_OFFLINE_BUILD || !session) return;
     let active = true;
     void fetchCurrentUser(session.token)
       .then((freshUser) => {
@@ -172,7 +213,13 @@ export function App() {
     <TodoWorkspace
       key={session.user.id}
       session={session}
+      onSwitchAccount={(next) => setSession(next)}
+      onOpenAccountSwitcher={() => {
+        clearStoredSession();
+        setSession(null);
+      }}
       onSignedOut={() => {
+        removeSavedAccount(session.user.id);
         clearStoredSession();
         setSession(null);
       }}
@@ -182,6 +229,8 @@ export function App() {
 
 interface TodoWorkspaceProps {
   session: StoredSession;
+  onSwitchAccount: (next: StoredSession) => void;
+  onOpenAccountSwitcher: () => void;
   onSignedOut: () => void;
 }
 
@@ -190,7 +239,15 @@ interface DeleteListFlow {
   step: 1 | 2 | 3;
 }
 
-function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
+function TodoWorkspace({
+  session,
+  onSwitchAccount,
+  onOpenAccountSwitcher,
+  onSignedOut,
+}: TodoWorkspaceProps) {
+  const [lang, setLang] = useAppLanguage();
+  const t = useCallback((key: Parameters<typeof translate>[1]) => translate(lang, key), [lang]);
+
   const today = getLocalTodayIsoDate();
   const db = useMemo(() => getUserDb(session.user.id), [session.user.id]);
 
@@ -212,9 +269,16 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   const [syncDialogOpen, setSyncDialogOpen] = useState(false);
   const [apiBaseInput, setApiBaseInput] = useState(() => getApiBaseUrl());
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
+  const [savedAccounts, setSavedAccounts] = useState<StoredSession[]>(() => loadSavedAccounts());
+  const [desktopState, setDesktopState] = useState<DesktopAppState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<DesktopUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [serverCapabilities, setServerCapabilities] = useState<ServerCapabilities>({
-    deployment: 'unknown',
-    maxAttachmentBytes: 700 * 1024,
+    deployment: IS_LOCAL_OFFLINE_BUILD ? 'local-offline' : 'unknown',
+    maxAttachmentBytes: IS_LOCAL_OFFLINE_BUILD ? 25 * 1024 * 1024 : 700 * 1024,
     features: { icloudSync: false },
   });
   const [icloudEnabled, setIcloudEnabled] = useState(() => getIcloudSyncEnabled(session.user.id));
@@ -250,6 +314,14 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
 
   const performSync = useCallback(
     async (options?: { silent?: boolean }) => {
+      if (IS_LOCAL_OFFLINE_BUILD) {
+        setSyncState('idle');
+        if (!options?.silent) {
+          showToast(lang === 'en' ? 'Saved locally on this device' : '数据已实时保存在本机');
+        }
+        return;
+      }
+
       if (syncInFlightRef.current) {
         syncPendingRef.current = true;
         await syncInFlightRef.current;
@@ -263,7 +335,11 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           setLastSyncedAt(result.serverTime);
           setSyncState('idle');
           if (!options?.silent) {
-            showToast(`同步完成（${result.durationMs}ms，更新 ${result.updatedCount} 条）`);
+            showToast(
+              lang === 'en'
+                ? `Synced (${result.durationMs}ms, ${result.updatedCount} updated)`
+                : `同步完成（${result.durationMs}ms，更新 ${result.updatedCount} 条）`,
+            );
           }
         } catch (err) {
           if (err instanceof AuthExpiredError) {
@@ -286,15 +362,37 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
       syncInFlightRef.current = run;
       await run;
     },
-    [db, session.token, onSignedOut, showToast],
+    [db, session.token, onSignedOut, showToast, lang],
   );
 
   const triggerImmediateSync = useCallback(() => {
+    if (IS_LOCAL_OFFLINE_BUILD) return;
     void performSync({ silent: true });
   }, [performSync]);
 
+  // Desktop state sync (Tauri v2 Windows Stick Mode + Native Notifications + Auto-Updater)
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    setNotifPerm('native-desktop');
+    void getDesktopState().then((st) => {
+      if (st) {
+        setDesktopState(st);
+        if (st.updateInfo) setUpdateInfo(st.updateInfo);
+      }
+    });
+    return subscribeDesktopState((st) => {
+      setDesktopState(st);
+      if (st.updateInfo) setUpdateInfo(st.updateInfo);
+    });
+  }, []);
+
   // 1. Clean epoch reset (once) -> ensure default list -> immediate sync on open + 30-min refresh
   useEffect(() => {
+    if (IS_LOCAL_OFFLINE_BUILD) {
+      void ensureUserDefaultList(db, session.user.id, true);
+      return;
+    }
+
     void ensureCleanSyncEpoch(db, session.user.id)
       .then(() => ensureUserDefaultList(db, session.user.id))
       .then(() => performSync({ silent: true }));
@@ -391,12 +489,33 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     };
   }, [allTasks, today]);
 
+  const discoveredTags = useMemo(() => {
+    const map = new Map<string, { tag: string; total: number; active: number }>();
+    for (const task of allTasks) {
+      const tags = extractTaskHashtags(task);
+      for (const rawTag of tags) {
+        const norm = normalizeTag(rawTag);
+        const existing = map.get(norm);
+        if (existing) {
+          existing.total += 1;
+          if (!task.isCompleted) existing.active += 1;
+        } else {
+          map.set(norm, { tag: rawTag, total: 1, active: task.isCompleted ? 0 : 1 });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total || a.tag.localeCompare(b.tag));
+  }, [allTasks]);
+
   const visibleTasks = useMemo(() => {
     const trimmedQuery = searchQuery.trim().toLowerCase();
     return allTasks.filter((task) => {
       if (trimmedQuery) {
         const hay = `${task.title} ${task.notes}`.toLowerCase();
         if (!hay.includes(trimmedQuery)) return false;
+      }
+      if (activeView.kind === 'tag') {
+        return taskHasHashtag(task, activeView.tag);
       }
       if (activeView.kind === 'list') {
         return task.listId === activeView.listId;
@@ -429,25 +548,57 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   }, [activeView, lists]);
 
   const currentViewKey =
-    activeView.kind === 'smart' ? `smart:${activeView.key}` : `list:${activeView.listId}`;
+    activeView.kind === 'smart'
+      ? `smart:${activeView.key}`
+      : activeView.kind === 'tag'
+        ? `tag:${normalizeTag(activeView.tag)}`
+        : `list:${activeView.listId}`;
 
   const currentHeader = useMemo(() => {
     const customBg = viewThemes[currentViewKey];
+    if (activeView.kind === 'tag') {
+      const activeCount = activeTasks.length;
+      const doneCount = completedTasks.length;
+      return {
+        title: activeView.tag,
+        subtitle:
+          lang === 'en'
+            ? `${activeCount + doneCount} tasks (${activeCount} active, ${doneCount} completed)`
+            : `共 ${activeCount + doneCount} 条同类任务（未完成 ${activeCount} / 已完成 ${doneCount}）`,
+        bg: customBg ?? THEME_PALETTES[3].bg,
+      };
+    }
     if (activeView.kind === 'smart') {
       const meta = SMART_LIST_DEFAULTS[activeView.key];
+      const smartTitleMap: Record<SmartListKey, string> = {
+        'my-day': t('smartMyDay'),
+        important: t('smartImportant'),
+        planned: t('smartPlanned'),
+        tasks: t('smartTasks'),
+      };
+      const subtitle =
+        activeView.key === 'my-day'
+          ? lang === 'en'
+            ? new Date().toLocaleDateString('en-US', {
+                weekday: 'long',
+                month: 'long',
+                day: 'numeric',
+              })
+            : formatChineseDate(new Date())
+          : null;
       return {
-        title: meta.title,
-        subtitle: activeView.key === 'my-day' ? formatChineseDate(new Date()) : null,
+        title: smartTitleMap[activeView.key] ?? meta.title,
+        subtitle,
         bg: customBg ?? meta.bg,
       };
     }
     const list = lists.find((l) => l.id === activeView.listId);
     return {
-      title: list?.title ?? '分组',
+      title: list?.title ?? (lang === 'en' ? 'List' : '分组'),
       subtitle: null,
       bg: customBg ?? (list?.themeColor || THEME_PALETTES[0].bg),
     };
-  }, [activeView, lists, viewThemes, currentViewKey]);
+  }, [activeView, lists, viewThemes, currentViewKey, lang, t, activeTasks.length, completedTasks.length]);
 
   function handleSelectTheme(bg: string) {
     const next = { ...viewThemes, [currentViewKey]: bg };
@@ -468,7 +619,10 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     const targetListId = activeView.kind === 'list' ? activeView.listId : defaultListId;
 
     const recognized = parsedInput;
-    const finalTitle = recognized ? recognized.cleanTitle : raw;
+    let finalTitle = recognized ? recognized.cleanTitle : raw;
+    if (activeView.kind === 'tag' && !taskHasHashtag({ title: finalTitle }, activeView.tag)) {
+      finalTitle = `${finalTitle} ${activeView.tag}`;
+    }
     const dueDate =
       recognized?.dueDate ??
       (activeView.kind === 'smart' && activeView.key === 'planned' ? today : null);
@@ -650,12 +804,69 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
 
   async function handleToggleComplete(task: Task) {
     const next = !task.isCompleted;
+    const now = new Date().toISOString();
     if (next) {
       playCompletionDing();
     }
+
+    if (next && task.recurrence) {
+      const nextDueDate = computeNextDueDate(task.dueDate, task.recurrence, today);
+      const nextReminderAt = computeNextReminderAt(task.reminderAt, nextDueDate);
+      const nextMyDay = applyDueDateMyDayRule(null, nextDueDate, null, today);
+      const nextTaskId = `task-${crypto.randomUUID()}`;
+      const nextTask: Task = {
+        ...task,
+        id: nextTaskId,
+        isCompleted: false,
+        completedAt: null,
+        dueDate: nextDueDate,
+        reminderAt: nextReminderAt,
+        myDayDate: nextMyDay,
+        steps: task.steps
+          .filter((s) => s.deletedAt === null)
+          .map((s, idx) => ({
+            ...s,
+            id: `step-${crypto.randomUUID()}`,
+            taskId: nextTaskId,
+            isCompleted: false,
+            sortOrder: idx,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+          })),
+        attachments: [],
+        appleReminderId: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+
+      const completedTask: Task = {
+        ...task,
+        isCompleted: true,
+        completedAt: now,
+        // Clear recurrence on the completed historical copy so toggling won't spawn duplicates
+        recurrence: null,
+        updatedAt: now,
+      };
+
+      await db.tasks.bulkPut([completedTask, nextTask]);
+      await markEntitiesDirty(db, [
+        { kind: 'task', entityId: completedTask.id },
+        { kind: 'task', entityId: nextTask.id },
+      ]);
+      showToast(
+        lang === 'en'
+          ? `Next recurring task scheduled for ${nextDueDate}`
+          : `已生成下一次循环任务（${nextDueDate}）`,
+      );
+      triggerImmediateSync();
+      return;
+    }
+
     await updateTask(task, {
       isCompleted: next,
-      completedAt: next ? new Date().toISOString() : null,
+      completedAt: next ? now : null,
     });
   }
 
@@ -667,6 +878,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   }
 
   const refreshCapabilities = useCallback(async () => {
+    if (IS_LOCAL_OFFLINE_BUILD) return;
     const caps = await fetchServerCapabilities();
     setServerCapabilities(caps);
   }, []);
@@ -678,7 +890,131 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
   useEffect(() => {
     if (!syncDialogOpen) return;
     void refreshCapabilities();
+    setSavedAccounts(loadSavedAccounts());
+    if (isDesktopApp()) {
+      void getDesktopState().then((st) => {
+        if (st) {
+          setDesktopState(st);
+          if (st.updateInfo) setUpdateInfo(st.updateInfo);
+        }
+      });
+    }
   }, [syncDialogOpen, refreshCapabilities]);
+
+  async function handleToggleDesktopStick() {
+    try {
+      const next = await toggleDesktopStickMode();
+      if (next) {
+        setDesktopState(next);
+        showToast(
+          next.stickMode
+            ? lang === 'en'
+              ? `Pinned to desktop (${next.hotkeyLabel} to unlock)`
+              : `已开启桌面贴纸锁定（按 ${next.hotkeyLabel} 退出）`
+            : lang === 'en'
+              ? 'Exited desktop stick mode'
+              : '已退出桌面贴纸模式',
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切换桌面贴纸模式失败', 3500);
+    }
+  }
+
+  async function handleDesktopOpacity(opacity: number) {
+    const next = await setDesktopStickOpacity(opacity);
+    if (next) setDesktopState(next);
+  }
+
+  async function handleDesktopColorMode(mode: DesktopColorMode) {
+    const next = await setDesktopColorMode(mode);
+    if (next) setDesktopState(next);
+  }
+
+  async function handleResampleWallpaper() {
+    const next = await resampleDesktopWallpaper();
+    if (next) {
+      setDesktopState(next);
+      showToast(lang === 'en' ? 'Resampled desktop wallpaper' : '已重新识别桌面壁纸颜色');
+    }
+  }
+
+  async function handleCheckForUpdates() {
+    setCheckingUpdate(true);
+    setUpdateMessage(null);
+    try {
+      const info = await checkDesktopUpdates();
+      if (info) {
+        setUpdateInfo(info);
+        setUpdateMessage(
+          info.hasUpdate
+            ? `${t('settingsUpdateFound')}: v${info.latestVersion}`
+            : `${t('settingsUpToDate')} (v${info.currentVersion})`,
+        );
+      }
+    } catch (err) {
+      setUpdateMessage(err instanceof Error ? err.message : '检查更新失败');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (!updateInfo?.downloadUrl) return;
+    setInstallingUpdate(true);
+    setUpdateMessage(t('settingsUpdating'));
+    try {
+      await installDesktopUpdate(updateInfo.downloadUrl, updateInfo.expectedSha256);
+    } catch (err) {
+      setInstallingUpdate(false);
+      setUpdateMessage(err instanceof Error ? err.message : '自动更新失败，请前往 GitHub Releases 手动下载');
+    }
+  }
+
+  async function handleExportLocalJson() {
+    const [groupsData, listsData, tasksData] = await Promise.all([
+      db.listGroups.toArray(),
+      db.taskLists.toArray(),
+      db.tasks.toArray(),
+    ]);
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: '1.2.0',
+      groups: groupsData,
+      lists: listsData,
+      tasks: tasksData,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ms-todo-local-backup-${today}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(lang === 'en' ? 'Exported local JSON backup' : '已导出本地 JSON 备份');
+  }
+
+  async function handleImportLocalJson(file: File) {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        groups?: unknown[];
+        lists?: TaskList[];
+        tasks?: Task[];
+      };
+      await db.transaction('rw', [db.listGroups, db.taskLists, db.tasks], async () => {
+        if (Array.isArray(parsed.lists) && parsed.lists.length > 0) {
+          await db.taskLists.bulkPut(parsed.lists);
+        }
+        if (Array.isArray(parsed.tasks) && parsed.tasks.length > 0) {
+          await db.tasks.bulkPut(parsed.tasks);
+        }
+      });
+      showToast(lang === 'en' ? 'Imported JSON backup' : '已导入 JSON 备份');
+    } catch {
+      showToast(lang === 'en' ? 'Invalid JSON backup file' : '导入失败：无效的 JSON 备份文件', 3500);
+    }
+  }
 
   useEffect(() => {
     if (!syncDialogOpen || !serverCapabilities.features.icloudSync || !icloudEnabled) {
@@ -763,6 +1099,9 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     userNavigatedRef.current = true;
     setRenamingListId(null);
     setActiveView(view);
+    if (view.kind === 'tag') {
+      setShowCompleted(true);
+    }
     setSidebarOpen(false);
   }
 
@@ -771,6 +1110,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
     const doneSteps = activeSteps.filter((s) => s.isCompleted).length;
     const activeAtts = (task.attachments ?? []).filter((a) => a.deletedAt === null);
     const isOverdue = Boolean(!task.isCompleted && task.dueDate && task.dueDate < today);
+    const titleSegments = splitTextWithHashtags(task.title);
 
     return (
       <div
@@ -792,26 +1132,50 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
         </button>
 
         <div className="task-content">
-          <div className={`task-title ${task.isCompleted ? 'completed' : ''}`}>{task.title}</div>
+          <div className={`task-title ${task.isCompleted ? 'completed' : ''}`}>
+            {titleSegments.map((seg, idx) =>
+              seg.isTag && seg.tag ? (
+                <button
+                  key={`${seg.tag}-${idx}`}
+                  type="button"
+                  className="task-hashtag-chip"
+                  title={lang === 'en' ? `View all ${seg.tag} tasks` : `查看全部 ${seg.tag} 任务`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectView({ kind: 'tag', tag: seg.tag! });
+                  }}
+                >
+                  {seg.text}
+                </button>
+              ) : (
+                <span key={idx}>{seg.text}</span>
+              ),
+            )}
+          </div>
           <div className="task-meta">
-            {activeView.kind === 'smart' && (
-              <span className="task-meta-item">{listTitleById.get(task.listId) ?? '任务'}</span>
+            {(activeView.kind === 'smart' || activeView.kind === 'tag') && (
+              <span className="task-meta-item">{listTitleById.get(task.listId) ?? t('smartTasks')}</span>
             )}
             {task.myDayDate === today &&
               !(activeView.kind === 'smart' && activeView.key === 'my-day') && (
                 <span className="task-meta-item">
-                  <WeatherSunny20Regular fontSize={14} /> 我的一天
+                  <WeatherSunny20Regular fontSize={14} /> {t('smartMyDay')}
                 </span>
               )}
             {activeSteps.length > 0 && (
               <span className="task-meta-item">
-                步骤 {doneSteps}/{activeSteps.length}
+                {lang === 'en' ? `Steps ${doneSteps}/${activeSteps.length}` : `步骤 ${doneSteps}/${activeSteps.length}`}
               </span>
             )}
             {task.dueDate && (
               <span className={`task-meta-item ${isOverdue ? 'overdue' : ''}`}>
                 <CalendarLtr20Regular fontSize={14} />{' '}
-                {task.dueDate === today ? '今天' : task.dueDate}
+                {task.dueDate === today ? t('detailPresetToday') : task.dueDate}
+              </span>
+            )}
+            {task.recurrence && (
+              <span className="task-meta-item">
+                <ArrowRepeatAll16Regular /> {formatRecurrenceLabel(task.recurrence, lang)}
               </span>
             )}
             {task.reminderAt && (
@@ -821,12 +1185,13 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             )}
             {task.notes && (
               <span className="task-meta-item">
-                <Note16Regular /> 备注
+                <Note16Regular /> {lang === 'en' ? 'Notes' : '备注'}
               </span>
             )}
             {activeAtts.length > 0 && (
               <span className="task-meta-item">
-                <Attach16Regular /> {activeAtts.length} 个附件
+                <Attach16Regular />{' '}
+                {lang === 'en' ? `${activeAtts.length} file(s)` : `${activeAtts.length} 个附件`}
               </span>
             )}
           </div>
@@ -871,31 +1236,36 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
           <div className="user-profile-row">
             <span className="user-avatar">{avatarInitial}</span>
             <div className="user-meta">
-              <span className="user-display-name">{session.user.displayName}</span>
+              <span className="user-display-name">
+                {IS_LOCAL_OFFLINE_BUILD ? t('localOfflineMode') : session.user.displayName}
+              </span>
               <span className="sync-dot-label">
                 <span className={`sync-dot ${syncState}`} />
-                {syncState === 'syncing'
-                  ? '正在同步...'
-                  : syncState === 'error'
-                    ? '离线 / 待重试'
-                    : formatSyncTime(lastSyncedAt)}
+                {IS_LOCAL_OFFLINE_BUILD
+                  ? lang === 'en'
+                    ? 'Offline · Local'
+                    : '纯本地 · 离线可用'
+                  : syncState === 'syncing'
+                    ? t('syncing')
+                    : syncState === 'error'
+                      ? t('syncError')
+                      : formatSyncTime(lastSyncedAt)}
               </span>
             </div>
           </div>
 
-          <Tooltip
-            content="立即同步（快捷键 Ctrl+R；新增/修改/结束任务、打开及每30分钟也会自动同步）"
-            relationship="label"
-          >
-            <Button
-              id="btn-sync-now"
-              appearance="subtle"
-              size="small"
-              icon={<ArrowSync20Regular />}
-              disabled={syncState === 'syncing'}
-              onClick={() => void performSync({ silent: false })}
-            />
-          </Tooltip>
+          {!IS_LOCAL_OFFLINE_BUILD && (
+            <Tooltip content={t('syncNowTooltip')} relationship="label">
+              <Button
+                id="btn-sync-now"
+                appearance="subtle"
+                size="small"
+                icon={<ArrowSync20Regular />}
+                disabled={syncState === 'syncing'}
+                onClick={() => void performSync({ silent: false })}
+              />
+            </Tooltip>
+          )}
         </div>
 
         <div className="sidebar-search">
@@ -904,7 +1274,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             size="small"
             autoComplete="off"
             contentBefore={<Search16Regular />}
-            placeholder="搜索"
+            placeholder={t('searchPlaceholder')}
             value={searchQuery}
             onChange={(_, data) => setSearchQuery(data.value)}
             style={{ width: '100%' }}
@@ -919,7 +1289,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             onClick={() => selectView({ kind: 'smart', key: 'my-day' })}
           >
             <WeatherSunny20Regular color="#5C7080" />
-            <span className="nav-item-label">我的一天</span>
+            <span className="nav-item-label">{t('smartMyDay')}</span>
             {counts.myDay > 0 && <span className="nav-item-count">{counts.myDay}</span>}
           </button>
 
@@ -930,7 +1300,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             onClick={() => selectView({ kind: 'smart', key: 'important' })}
           >
             <Star20Regular color="#AC395D" />
-            <span className="nav-item-label">重要</span>
+            <span className="nav-item-label">{t('smartImportant')}</span>
             {counts.important > 0 && <span className="nav-item-count">{counts.important}</span>}
           </button>
 
@@ -941,7 +1311,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             onClick={() => selectView({ kind: 'smart', key: 'planned' })}
           >
             <CalendarLtr20Regular color="#2B7A78" />
-            <span className="nav-item-label">已计划</span>
+            <span className="nav-item-label">{t('smartPlanned')}</span>
             {counts.planned > 0 && <span className="nav-item-count">{counts.planned}</span>}
           </button>
 
@@ -952,7 +1322,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             onClick={() => selectView({ kind: 'smart', key: 'tasks' })}
           >
             <Home20Regular color="#2564CF" />
-            <span className="nav-item-label">任务</span>
+            <span className="nav-item-label">{t('smartTasks')}</span>
             {counts.tasks > 0 && <span className="nav-item-count">{counts.tasks}</span>}
           </button>
 
@@ -977,8 +1347,8 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   <button
                     type="button"
                     className="nav-icon-btn"
-                    title={`重命名分组「${list.title}」`}
-                    aria-label={`重命名分组 ${list.title}`}
+                    title={`${t('renameGroup')}「${list.title}」`}
+                    aria-label={`${t('renameGroup')} ${list.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       startRenameList(list);
@@ -989,8 +1359,8 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   <button
                     type="button"
                     className="nav-icon-btn danger"
-                    title={`删除分组「${list.title}」`}
-                    aria-label={`删除分组 ${list.title}`}
+                    title={`${t('deleteGroup')}「${list.title}」`}
+                    aria-label={`${t('deleteGroup')} ${list.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       startDeleteList(list);
@@ -1002,6 +1372,32 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               </div>
             );
           })}
+
+          {discoveredTags.length > 0 && (
+            <>
+              <div className="sidebar-divider" />
+              <div className="sidebar-section-label">{lang === 'en' ? 'Tags' : '标签'}</div>
+              {discoveredTags.map((item) => {
+                const isActive =
+                  activeView.kind === 'tag' &&
+                  normalizeTag(activeView.tag) === normalizeTag(item.tag);
+                return (
+                  <button
+                    key={normalizeTag(item.tag)}
+                    type="button"
+                    className={`nav-item ${isActive ? 'active' : ''}`}
+                    onClick={() => selectView({ kind: 'tag', tag: item.tag })}
+                  >
+                    <span style={{ color: '#2564CF', fontWeight: 700, width: 20, textAlign: 'center' }}>
+                      #
+                    </span>
+                    <span className="nav-item-label">{item.tag.slice(1)}</span>
+                    <span className="nav-item-count">{item.total}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
         </nav>
 
         <div className="new-list-form">
@@ -1011,7 +1407,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             appearance="underline"
             autoComplete="off"
             contentBefore={<Add20Regular />}
-            placeholder="新建分组"
+            placeholder={t('newListPlaceholder')}
             value={newListTitle}
             onChange={(_, data) => setNewListTitle(data.value)}
             onKeyDown={(e) => {
@@ -1032,17 +1428,19 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             icon={<Settings20Regular />}
             onClick={() => setSyncDialogOpen(true)}
           >
-            账号与设置
+            {t('settingsBtn')}
           </Button>
-          <Tooltip content="退出登录" relationship="label">
-            <Button
-              id="btn-logout"
-              appearance="subtle"
-              size="small"
-              icon={<SignOut20Regular />}
-              onClick={() => void handleLogout()}
-            />
-          </Tooltip>
+          {!IS_LOCAL_OFFLINE_BUILD && (
+            <Tooltip content={t('logoutTooltip')} relationship="label">
+              <Button
+                id="btn-logout"
+                appearance="subtle"
+                size="small"
+                icon={<SignOut20Regular />}
+                onClick={() => void handleLogout()}
+              />
+            </Tooltip>
+          )}
         </div>
       </aside>
 
@@ -1084,7 +1482,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                     appearance="primary"
                     icon={<Checkmark20Regular />}
                   >
-                    保存
+                    {t('save')}
                   </Button>
                   <Button
                     type="button"
@@ -1097,7 +1495,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               ) : (
                 <h1
                   className="todo-list-title"
-                  title={activeCustomList ? '双击可重命名分组' : undefined}
+                  title={activeCustomList ? (lang === 'en' ? 'Double-click to rename' : '双击可重命名分组') : undefined}
                   style={activeCustomList ? { cursor: 'pointer' } : undefined}
                   onDoubleClick={() => {
                     if (activeCustomList) startRenameList(activeCustomList);
@@ -1121,7 +1519,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   className="header-list-btn"
                   onClick={() => startRenameList(activeCustomList)}
                 >
-                  <Edit16Regular /> 重命名
+                  <Edit16Regular /> {t('renameGroup')}
                 </button>
                 <button
                   id="btn-header-delete-list"
@@ -1129,24 +1527,23 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   className="header-list-btn danger"
                   onClick={() => startDeleteList(activeCustomList)}
                 >
-                  <Delete16Regular /> 删除分组
+                  <Delete16Regular /> {t('deleteGroup')}
                 </button>
               </>
             )}
 
-            {serverCapabilities.features.icloudSync && icloudEnabled && (
+            {!IS_LOCAL_OFFLINE_BUILD && serverCapabilities.features.icloudSync && icloudEnabled && (
               <button
                 id="btn-header-icloud-sync"
                 type="button"
                 className="header-list-btn"
-                title="在 iPhone 上唤起 Scriptable 与 iCloud 提醒事项同步"
                 onClick={handleTriggerIcloudScriptable}
               >
-                <ArrowSync20Regular /> iCloud 同步
+                <ArrowSync20Regular /> {t('icloudSyncHeaderBtn')}
               </button>
             )}
 
-            <div className="theme-picker-row" aria-label="切换背景主题">
+            <div className="theme-picker-row" aria-label={lang === 'en' ? 'Theme' : '切换背景主题'}>
               {THEME_PALETTES.map((p) => (
                 <button
                   key={p.id}
@@ -1164,13 +1561,13 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
         {syncBanner && <div className="sync-status-banner">{syncBanner}</div>}
 
         {/* Dynamic Scrollable Middle Region — same continuous background */}
-        <section className="todo-task-scroll" aria-label="任务列表">
+        <section className="todo-task-scroll" aria-label={t('smartTasks')}>
           {activeTasks.length === 0 && completedTasks.length === 0 ? (
             <div className="empty-state-hint">
-              <h2>「{currentHeader.title}」目前是空的</h2>
-              <p>
-                在下方输入任务，支持直接写「买牛奶 明天下午2点」或「Submit report tomorrow 2PM」，自动识别截止日期与推送提醒并即时同步。
-              </p>
+              <h2>
+                {lang === 'en' ? `${currentHeader.title} is empty` : `「${currentHeader.title}」目前是空的`}
+              </h2>
+              <p>{t('emptyDesc')}</p>
             </div>
           ) : (
             <>
@@ -1185,7 +1582,9 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                     onClick={() => setShowCompleted((v) => !v)}
                   >
                     {showCompleted ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
-                    <span>已完成 {completedTasks.length}</span>
+                    <span>
+                      {t('completedSection')} {completedTasks.length}
+                    </span>
                   </button>
                   {showCompleted && completedTasks.map(renderTaskRow)}
                 </>
@@ -1201,23 +1600,27 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               {parsedInput.dueDate && (
                 <span className="nlp-pill">
                   <CalendarLtr20Regular fontSize={14} />
-                  截止：
-                  {parsedInput.dueDate === today ? '今天（自动加入我的一天）' : parsedInput.dueDate}
+                  {t('nlpDetectedDue')}:{' '}
+                  {parsedInput.dueDate === today
+                    ? lang === 'en'
+                      ? 'Today (auto-added to My Day)'
+                      : '今天（自动加入我的一天）'
+                    : parsedInput.dueDate}
                 </span>
               )}
               {parsedInput.reminderAt && (
                 <span className="nlp-pill">
                   <Alert16Regular />
-                  提醒：{formatReminderLabel(parsedInput.reminderAt)}
+                  {t('nlpDetectedRemind')}: {formatReminderLabel(parsedInput.reminderAt)}
                 </span>
               )}
               <button
                 type="button"
                 className="nlp-pill nlp-pill-dismiss"
-                title="忽略自动识别，不自动设置日期与提醒"
+                title={t('nlpIgnoreTitle')}
                 onClick={() => setNlpDismissedFor(newTaskTitle)}
               >
-                × 不设日期提醒
+                × {lang === 'en' ? 'Ignore' : '不设日期提醒'}
               </button>
             </div>
           )}
@@ -1232,7 +1635,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
               aria-autocomplete="none"
               autoCorrect="off"
               spellCheck={false}
-              placeholder="添加任务（支持识别 12/17、5天后、16PM、明天早上、30分钟后，原文保留），回车保存"
+              placeholder={t('addTaskPlaceholder')}
               value={newTaskTitle}
               onChange={(e) => {
                 setNewTaskTitle(e.target.value);
@@ -1255,7 +1658,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   size="small"
                   onClick={() => void handleAddTask()}
                 >
-                  添加
+                  {lang === 'en' ? 'Add' : '添加'}
                 </Button>
               </div>
             )}
@@ -1268,6 +1671,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
         <TaskDetailDrawer
           task={selectedTask}
           today={today}
+          userId={session.user.id}
           sessionToken={session.token}
           onEnsureSyncedBeforeUpload={() => performSync({ silent: true })}
           onSilentCommit={async (updated) => {
@@ -1279,10 +1683,11 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
             await db.tasks.put(updated);
             await markEntityDirty(db, 'task', updated.id);
             setSelectedTaskId(null);
-            showToast('✓ 已保存并同步');
+            showToast(lang === 'en' ? 'Saved' : IS_LOCAL_OFFLINE_BUILD ? '已保存到本机' : '已保存并同步');
             triggerImmediateSync();
           }}
           onDelete={handleDeleteTask}
+          onSelectTag={(tag) => selectView({ kind: 'tag', tag })}
           onClose={() => setSelectedTaskId(null)}
         />
       )}
@@ -1312,7 +1717,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   <p style={{ margin: 0, lineHeight: 1.6 }}>
                     ⚠️ <strong>二次确认</strong>：删除分组后，分组{' '}
                     <strong>「{deleteListFlow.list.title}」</strong> 及其内的全部{' '}
-                    <strong>{deleteTargetTaskCount}</strong> 条任务将被一并移除，并同步删除所有已登录设备上的数据。
+                    <strong>{deleteTargetTaskCount}</strong> 条任务将被一并移除。
                   </p>
                 )}
                 {deleteListFlow.step === 3 && (
@@ -1329,7 +1734,7 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   appearance="secondary"
                   onClick={() => setDeleteListFlow(null)}
                 >
-                  取消
+                  {t('cancel')}
                 </Button>
                 {deleteListFlow.step < 3 ? (
                   <Button
@@ -1363,35 +1768,56 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
         </DialogSurface>
       </Dialog>
 
-      {/* Account & Notification Settings Dialog */}
+      {/* Account & System Settings Dialog */}
       <Dialog open={syncDialogOpen} onOpenChange={(_, data) => setSyncDialogOpen(data.open)}>
-        <DialogSurface>
+        <DialogSurface style={{ maxWidth: 560, maxHeight: '88vh' }}>
           <DialogBody>
-            <DialogTitle>账号与系统设置</DialogTitle>
-            <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div>
-                <Label size="small">当前账号与后端版本</Label>
-                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  {session.user.displayName}（@{session.user.username}）
-                </div>
-                <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>
-                  后端模式：
-                  {serverCapabilities.deployment === 'self-hosted-node-sqlite'
-                    ? '自有服务器版（Node 22 + SQLite）'
-                    : serverCapabilities.deployment === 'cloudflare-workers-d1'
-                      ? 'Cloudflare Workers + D1 版'
-                      : '已连接服务端'}
-                  {' · '}
-                  单附件上限{' '}
-                  {serverCapabilities.maxAttachmentBytes >= 1024 * 1024
-                    ? `${Math.round(serverCapabilities.maxAttachmentBytes / (1024 * 1024))} MB`
-                    : `${Math.round(serverCapabilities.maxAttachmentBytes / 1024)} KB`}
-                </div>
-                <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>
-                  同步策略：每次新增 / 修改 / 结束任务时立即自动同步；打开应用自动刷新，之后每 30 分钟定时刷新。
+            <DialogTitle>{t('settingsTitle')}</DialogTitle>
+            <DialogContent
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+                maxHeight: '64vh',
+                overflowY: 'auto',
+                paddingRight: 4,
+              }}
+            >
+              {/* Language Switcher (Chinese / English) */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #edebe9',
+                  background: '#faf9f8',
+                }}
+              >
+                <Label size="small">{t('settingsLanguage')}</Label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <Button
+                    id="btn-lang-zh"
+                    size="small"
+                    appearance={lang === 'zh' ? 'primary' : 'secondary'}
+                    onClick={() => setLang('zh')}
+                  >
+                    简体中文
+                  </Button>
+                  <Button
+                    id="btn-lang-en"
+                    size="small"
+                    appearance={lang === 'en' ? 'primary' : 'secondary'}
+                    onClick={() => setLang('en')}
+                  >
+                    English
+                  </Button>
                 </div>
               </div>
 
+              {/* Account Info + Account Switcher (or Pure Local Offline Badge) */}
               <div
                 style={{
                   border: '1px solid #edebe9',
@@ -1400,144 +1826,507 @@ function TodoWorkspace({ session, onSignedOut }: TodoWorkspaceProps) {
                   background: '#faf9f8',
                 }}
               >
-                <Label size="small">iCloud 提醒事项同步（可选模块）</Label>
-                {!serverCapabilities.features.icloudSync ? (
-                  <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4, lineHeight: 1.5 }}>
-                    当前服务端未开启 iCloud 桥接（默认关闭，不影响正常多端同步）。
-                    <br />
-                    如需开启，请在 Cloudflare Workers 环境变量或自有服务器 <code>.env</code> 中设置{' '}
-                    <code>ENABLE_ICLOUD_SYNC=true</code> 后重启或重新部署。
+                <Label size="small">{t('settingsAccountSection')}</Label>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    marginTop: 4,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 600 }}>
+                    {IS_LOCAL_OFFLINE_BUILD
+                      ? t('localOfflineMode')
+                      : `${session.user.displayName}（@${session.user.username}）`}
                   </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
-                    <Switch
-                      id="switch-icloud-sync"
-                      checked={icloudEnabled}
-                      onChange={(_, data) => handleToggleIcloud(data.checked)}
-                      label={icloudEnabled ? '已启用 iCloud 提醒事项同步' : '未启用（点击开启）'}
-                    />
-                    {icloudEnabled && (
-                      <>
-                        <div style={{ fontSize: 12, color: '#605e5c' }}>
-                          服务端地址：<code>{getApiBaseUrl() || window.location.origin}</code>
-                        </div>
-                        <div>
-                          <Label htmlFor="input-bridge-token" size="small">
-                            专属 iOS Scriptable Bridge Token
-                          </Label>
-                          <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                            <Input
-                              id="input-bridge-token"
-                              readOnly
-                              value={bridgeBusy ? '正在获取...' : bridgeToken}
-                              style={{ flex: 1, fontFamily: 'monospace', fontSize: 12 }}
-                            />
-                            <Button
-                              size="small"
-                              appearance="secondary"
-                              disabled={!bridgeToken || bridgeBusy}
-                              onClick={() => {
-                                void navigator.clipboard.writeText(bridgeToken);
-                                showToast('已复制 iCloud Bridge Token');
-                              }}
-                            >
-                              复制
-                            </Button>
-                          </div>
-                          {bridgeError && (
-                            <div style={{ color: '#a4262c', fontSize: 12, marginTop: 4 }}>
-                              {bridgeError}
-                            </div>
-                          )}
-                          <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
-                            <Button
-                              size="small"
-                              appearance="secondary"
-                              disabled={bridgeBusy}
-                              onClick={() => void handleRotateBridgeToken()}
-                            >
-                              重新生成 Token
-                            </Button>
-                            <Button
-                              size="small"
-                              appearance="subtle"
-                              disabled={bridgeBusy}
-                              onClick={() => void handleRevokeBridgeToken()}
-                            >
-                              停用并关闭
-                            </Button>
-                            <Button
-                              size="small"
-                              appearance="primary"
-                              onClick={handleTriggerIcloudScriptable}
-                            >
-                              在 iPhone 唤起同步
-                            </Button>
-                          </div>
-                        </div>
-                        <div>
-                          <Label htmlFor="input-icloud-script-name" size="small">
-                            Scriptable 脚本名称（默认 SyncMSToDo）
-                          </Label>
-                          <Input
-                            id="input-icloud-script-name"
-                            value={icloudScriptName}
-                            onChange={(_, data) => setIcloudScriptNameState(data.value)}
-                            placeholder="SyncMSToDo"
-                            style={{ width: '100%', marginTop: 4 }}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <Label size="small">Windows / 浏览器系统推送提醒</Label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 4 }}>
-                  <span style={{ fontSize: 12, color: '#605e5c' }}>
-                    当前状态：
-                    {notifPerm === 'granted'
-                      ? '已开启（到期自动弹出系统通知）'
-                      : notifPerm === 'denied'
-                        ? '已被浏览器拦截（请在地址栏锁图标允许通知）'
-                        : notifPerm === 'unsupported'
-                          ? '当前环境不支持桌面通知'
-                          : '尚未授权'}
-                  </span>
-                  {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+                  {!IS_LOCAL_OFFLINE_BUILD && (
                     <Button
+                      id="btn-switch-account"
                       size="small"
                       appearance="secondary"
-                      onClick={() => void requestNotificationPermission().then(setNotifPerm)}
+                      onClick={() => {
+                        setSyncDialogOpen(false);
+                        onOpenAccountSwitcher();
+                      }}
                     >
-                      立即授权通知
+                      {t('settingsSwitchAccount')}
                     </Button>
+                  )}
+                </div>
+
+                <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>
+                  {t('settingsBackendMode')}
+                  {IS_LOCAL_OFFLINE_BUILD
+                    ? t('settingsBackendLocal')
+                    : serverCapabilities.deployment === 'self-hosted-node-sqlite'
+                      ? t('settingsBackendSelfHosted')
+                      : serverCapabilities.deployment === 'cloudflare-workers-d1'
+                        ? t('settingsBackendCloudflare')
+                        : t('settingsBackendConnected')}
+                  {' · '}
+                  {t('settingsMaxAttachment')}{' '}
+                  {serverCapabilities.maxAttachmentBytes >= 1024 * 1024
+                    ? `${Math.round(serverCapabilities.maxAttachmentBytes / (1024 * 1024))} MB`
+                    : `${Math.round(serverCapabilities.maxAttachmentBytes / 1024)} KB`}
+                </div>
+
+                {!IS_LOCAL_OFFLINE_BUILD &&
+                  savedAccounts.filter((a) => a.user.id !== session.user.id).length > 0 && (
+                    <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid #e4e4e4' }}>
+                      <div style={{ fontSize: 12, color: '#605e5c', marginBottom: 6 }}>
+                        {t('settingsOtherSavedAccounts')}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {savedAccounts
+                          .filter((a) => a.user.id !== session.user.id)
+                          .map((acc) => (
+                            <div
+                              key={acc.user.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                padding: '4px 8px',
+                                borderRadius: 6,
+                                background: '#ffffff',
+                                border: '1px solid #e4e4e4',
+                              }}
+                            >
+                              <span style={{ fontSize: 12 }}>
+                                <strong>{acc.user.displayName}</strong> (@{acc.user.username})
+                              </span>
+                              <div style={{ display: 'flex', gap: 4 }}>
+                                <Button
+                                  size="small"
+                                  appearance="primary"
+                                  onClick={() => {
+                                    const switched = switchToSavedAccount(acc.user.id);
+                                    if (switched) {
+                                      setSyncDialogOpen(false);
+                                      onSwitchAccount(switched);
+                                    }
+                                  }}
+                                >
+                                  {t('settingsSwitchTo')}
+                                </Button>
+                                <Button
+                                  size="small"
+                                  appearance="subtle"
+                                  onClick={() => {
+                                    removeSavedAccount(acc.user.id);
+                                    setSavedAccounts(loadSavedAccounts());
+                                  }}
+                                >
+                                  ×
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+              </div>
+
+              {/* Windows Desktop Stick Mode Controls (shown inside Windows EXE) */}
+              {isDesktopApp() && (
+                <div
+                  style={{
+                    border: '1px solid #cfe0f5',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    background: '#f2f7fd',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <Label size="small">{t('settingsDesktopStickTitle')}</Label>
+                  <div style={{ fontSize: 12, color: '#424242', lineHeight: 1.5 }}>
+                    {t('settingsDesktopStickDesc')}
+                    <code>{desktopState?.hotkeyLabel || 'Ctrl+Alt+D'}</code>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Button
+                      id="btn-toggle-desktop-stick"
+                      size="small"
+                      appearance={desktopState?.stickMode ? 'secondary' : 'primary'}
+                      onClick={() => void handleToggleDesktopStick()}
+                    >
+                      {desktopState?.stickMode ? t('settingsExitStick') : t('settingsEnterStick')}
+                    </Button>
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      onClick={() => void handleResampleWallpaper()}
+                    >
+                      {t('settingsResampleBtn')}
+                    </Button>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, color: '#605e5c', marginBottom: 4 }}>
+                      {t('settingsStickOpacity')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {[
+                        { val: 100, label: t('settingsOpacity100') },
+                        { val: 85, label: t('settingsOpacity85') },
+                        { val: 68, label: t('settingsOpacity68') },
+                        { val: 45, label: t('settingsOpacity45') },
+                      ].map((opt) => (
+                        <Button
+                          key={opt.val}
+                          size="small"
+                          appearance={
+                            desktopState?.stickOpacity === opt.val ? 'primary' : 'secondary'
+                          }
+                          onClick={() => void handleDesktopOpacity(opt.val)}
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, color: '#605e5c', marginBottom: 4 }}>
+                      {t('settingsStickColor')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          { val: 'auto', label: t('settingsColorAuto') },
+                          { val: 'dark_bg', label: t('settingsColorDark') },
+                          { val: 'light_bg', label: t('settingsColorLight') },
+                        ] as const
+                      ).map((opt) => (
+                        <Button
+                          key={opt.val}
+                          size="small"
+                          appearance={
+                            (desktopState?.colorMode ?? 'auto') === opt.val
+                              ? 'primary'
+                              : 'secondary'
+                          }
+                          onClick={() => void handleDesktopColorMode(opt.val)}
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Windows Built-in Auto-Updater Card (shown inside Windows EXE) */}
+              {isDesktopApp() && (
+                <div
+                  style={{
+                    border: '1px solid #edebe9',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    background: '#faf9f8',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <Label size="small">{t('settingsUpdaterTitle')}</Label>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span style={{ fontSize: 12, color: '#605e5c' }}>
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.0'}
+                      {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Button
+                        id="btn-check-updates"
+                        size="small"
+                        appearance="secondary"
+                        disabled={checkingUpdate || installingUpdate}
+                        onClick={() => void handleCheckForUpdates()}
+                      >
+                        {checkingUpdate ? t('settingsCheckingUpdate') : t('settingsCheckUpdateBtn')}
+                      </Button>
+                      {updateInfo?.hasUpdate && updateInfo.downloadUrl && (
+                        <Button
+                          id="btn-install-update"
+                          size="small"
+                          appearance="primary"
+                          disabled={installingUpdate}
+                          onClick={() => void handleInstallUpdate()}
+                        >
+                          {installingUpdate
+                            ? t('settingsUpdating')
+                            : `${t('settingsInstallUpdateBtn')} (v${updateInfo.latestVersion})`}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {updateMessage && (
+                    <div style={{ fontSize: 12, color: '#2564cf' }}>{updateMessage}</div>
+                  )}
+                </div>
+              )}
+
+              {/* Windows Native / Browser Push Notifications */}
+              <div
+                style={{
+                  border: '1px solid #edebe9',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  background: '#faf9f8',
+                }}
+              >
+                <Label size="small">
+                  {notifPerm === 'native-desktop'
+                    ? t('settingsNotifTitleDesktop')
+                    : t('settingsNotifTitleBrowser')}
+                </Label>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    marginTop: 6,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: '#605e5c' }}>
+                    {notifPerm === 'native-desktop'
+                      ? t('settingsNotifDesktopStatus')
+                      : notifPerm === 'granted'
+                        ? t('settingsNotifGranted')
+                        : notifPerm === 'denied'
+                          ? t('settingsNotifDenied')
+                          : notifPerm === 'unsupported'
+                            ? t('settingsNotifUnsupported')
+                            : t('settingsNotifDefault')}
+                  </span>
+                  {notifPerm === 'native-desktop' || notifPerm === 'granted' ? (
+                    <Button
+                      id="btn-test-notification"
+                      size="small"
+                      appearance="secondary"
+                      onClick={() =>
+                        void sendTestPushNotification().then((ok) => {
+                          showToast(
+                            ok
+                              ? t('settingsTestNotifSent')
+                              : lang === 'en'
+                                ? 'Notification failed'
+                                : '测试通知发送失败',
+                          );
+                        })
+                      }
+                    >
+                      {t('settingsTestNotifBtn')}
+                    </Button>
+                  ) : (
+                    notifPerm !== 'unsupported' && (
+                      <Button
+                        size="small"
+                        appearance="secondary"
+                        onClick={() => void requestNotificationPermission().then(setNotifPerm)}
+                      >
+                        {t('settingsRequestNotifBtn')}
+                      </Button>
+                    )
                   )}
                 </div>
               </div>
 
-              <div>
-                <Label htmlFor="input-worker-url" size="small">
-                  自定义服务器地址（同源部署保持留空）
-                </Label>
-                <Input
-                  id="input-worker-url"
-                  placeholder="留空即可使用当前域名"
-                  value={apiBaseInput}
-                  onChange={(_, data) => setApiBaseInput(data.value)}
-                  style={{ width: '100%', marginTop: 4 }}
-                />
-              </div>
+              {/* Pure Local Offline JSON Backup & Restore */}
+              {IS_LOCAL_OFFLINE_BUILD && (
+                <div
+                  style={{
+                    border: '1px solid #edebe9',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    background: '#faf9f8',
+                  }}
+                >
+                  <Label size="small">{t('settingsLocalBackupTitle')}</Label>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                    <Button
+                      size="small"
+                      appearance="secondary"
+                      onClick={() => void handleExportLocalJson()}
+                    >
+                      {t('settingsExportJsonBtn')}
+                    </Button>
+                    <Button
+                      size="small"
+                      appearance="secondary"
+                      onClick={() => backupFileInputRef.current?.click()}
+                    >
+                      {t('settingsImportJsonBtn')}
+                    </Button>
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept="application/json"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) void handleImportLocalJson(file);
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Optional iCloud Reminders Sync (Cloud builds only) */}
+              {!IS_LOCAL_OFFLINE_BUILD && (
+                <div
+                  style={{
+                    border: '1px solid #edebe9',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    background: '#faf9f8',
+                  }}
+                >
+                  <Label size="small">{t('settingsIcloudTitle')}</Label>
+                  {!serverCapabilities.features.icloudSync ? (
+                    <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4, lineHeight: 1.5 }}>
+                      {lang === 'en'
+                        ? 'Disabled on server by default. Set ENABLE_ICLOUD_SYNC=true on your Cloudflare Worker or self-hosted .env to enable.'
+                        : '当前服务端未开启 iCloud 桥接（默认关闭，不影响正常多端同步）。如需开启，请在环境变量中设置 ENABLE_ICLOUD_SYNC=true 后重启或重新部署。'}
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                      <Switch
+                        id="switch-icloud-sync"
+                        checked={icloudEnabled}
+                        onChange={(_, data) => handleToggleIcloud(data.checked)}
+                        label={
+                          icloudEnabled
+                            ? lang === 'en'
+                              ? 'iCloud Reminders Sync Enabled'
+                              : '已启用 iCloud 提醒事项同步'
+                            : lang === 'en'
+                              ? 'Disabled (Click to enable)'
+                              : '未启用（点击开启）'
+                        }
+                      />
+                      {icloudEnabled && (
+                        <>
+                          <div style={{ fontSize: 12, color: '#605e5c' }}>
+                            Server URL: <code>{getApiBaseUrl() || window.location.origin}</code>
+                          </div>
+                          <div>
+                            <Label htmlFor="input-bridge-token" size="small">
+                              iOS Scriptable Bridge Token
+                            </Label>
+                            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                              <Input
+                                id="input-bridge-token"
+                                readOnly
+                                value={bridgeBusy ? '...' : bridgeToken}
+                                style={{ flex: 1, fontFamily: 'monospace', fontSize: 12 }}
+                              />
+                              <Button
+                                size="small"
+                                appearance="secondary"
+                                disabled={!bridgeToken || bridgeBusy}
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(bridgeToken);
+                                  showToast(
+                                    lang === 'en'
+                                      ? 'Copied iCloud Bridge Token'
+                                      : '已复制 iCloud Bridge Token',
+                                  );
+                                }}
+                              >
+                                {lang === 'en' ? 'Copy' : '复制'}
+                              </Button>
+                            </div>
+                            {bridgeError && (
+                              <div style={{ color: '#a4262c', fontSize: 12, marginTop: 4 }}>
+                                {bridgeError}
+                              </div>
+                            )}
+                            <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                              <Button
+                                size="small"
+                                appearance="secondary"
+                                disabled={bridgeBusy}
+                                onClick={() => void handleRotateBridgeToken()}
+                              >
+                                {lang === 'en' ? 'Rotate Token' : '重新生成 Token'}
+                              </Button>
+                              <Button
+                                size="small"
+                                appearance="subtle"
+                                disabled={bridgeBusy}
+                                onClick={() => void handleRevokeBridgeToken()}
+                              >
+                                {lang === 'en' ? 'Revoke & Disable' : '停用并关闭'}
+                              </Button>
+                              <Button
+                                size="small"
+                                appearance="primary"
+                                onClick={handleTriggerIcloudScriptable}
+                              >
+                                {lang === 'en' ? 'Sync on iPhone' : '在 iPhone 唤起同步'}
+                              </Button>
+                            </div>
+                          </div>
+                          <div>
+                            <Label htmlFor="input-icloud-script-name" size="small">
+                              Scriptable Script Name (default: SyncMSToDo)
+                            </Label>
+                            <Input
+                              id="input-icloud-script-name"
+                              value={icloudScriptName}
+                              onChange={(_, data) => setIcloudScriptNameState(data.value)}
+                              placeholder="SyncMSToDo"
+                              style={{ width: '100%', marginTop: 4 }}
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Custom Server URL (Cloud builds only) */}
+              {!IS_LOCAL_OFFLINE_BUILD && (
+                <div>
+                  <Label htmlFor="input-worker-url" size="small">
+                    {t('settingsServerUrlLabel')}
+                  </Label>
+                  <Input
+                    id="input-worker-url"
+                    placeholder={t('settingsServerUrlPlaceholder')}
+                    value={apiBaseInput}
+                    onChange={(_, data) => setApiBaseInput(data.value)}
+                    style={{ width: '100%', marginTop: 4 }}
+                  />
+                </div>
+              )}
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={() => setSyncDialogOpen(false)}>
-                取消
+                {t('settingsCloseBtn')}
               </Button>
-              <Button appearance="primary" onClick={handleSaveSyncSettings}>
-                保存设置
-              </Button>
+              {!IS_LOCAL_OFFLINE_BUILD && (
+                <Button appearance="primary" onClick={handleSaveSyncSettings}>
+                  {t('settingsSaveBtn')}
+                </Button>
+              )}
             </DialogActions>
           </DialogBody>
         </DialogSurface>

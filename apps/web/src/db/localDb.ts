@@ -14,12 +14,25 @@ export interface DirtyRecord {
   markedAt: string;
 }
 
+export interface LocalAttachmentRecord {
+  id: string;
+  taskId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  blob: Blob;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
 export class TodoLocalDatabase extends Dexie {
   listGroups!: Table<ListGroup, string>;
   taskLists!: Table<TaskList, string>;
   tasks!: Table<Task, string>;
   meta!: Table<SyncMetaRecord, string>;
   dirty!: Table<DirtyRecord, string>;
+  localAttachments!: Table<LocalAttachmentRecord, string>;
 
   constructor(userId: string) {
     super(`ms-todo-clone-db-${userId}`);
@@ -35,6 +48,14 @@ export class TodoLocalDatabase extends Dexie {
       tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
       meta: 'key',
       dirty: 'key, kind, markedAt',
+    });
+    this.version(3).stores({
+      listGroups: 'id, sortOrder, updatedAt',
+      taskLists: 'id, groupId, sortOrder, updatedAt',
+      tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
+      meta: 'key',
+      dirty: 'key, kind, markedAt',
+      localAttachments: 'id, taskId, updatedAt',
     });
   }
 }
@@ -110,24 +131,46 @@ export async function markEntitiesDirty(
 export async function ensureUserDefaultList(
   db: TodoLocalDatabase,
   userId: string,
+  ensureWorkList = false,
 ): Promise<string> {
   const lists = await db.taskLists.filter((l) => l.deletedAt === null).toArray();
   const existingDefault = lists.find((l) => l.isSystemDefault);
-  if (existingDefault) return existingDefault.id;
-
-  const id = defaultTasksListId(userId);
   const now = new Date().toISOString();
-  await db.taskLists.put({
-    id,
-    title: '任务',
-    icon: 'home',
-    themeColor: '#2564CF',
-    groupId: null,
-    isSystemDefault: true,
-    sortOrder: 0,
-    createdAt: now,
-    updatedAt: now,
-    deletedAt: null,
-  });
-  return id;
+
+  let defaultId = existingDefault?.id;
+  if (!defaultId) {
+    defaultId = defaultTasksListId(userId);
+    await db.taskLists.put({
+      id: defaultId,
+      title: '任务',
+      icon: 'home',
+      themeColor: '#2564CF',
+      groupId: null,
+      isSystemDefault: true,
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    });
+  }
+
+  if (ensureWorkList) {
+    const hasWork = lists.some((l) => !l.isSystemDefault && l.title.trim().toLowerCase() === 'work');
+    if (!hasWork) {
+      await db.taskLists.put({
+        id: `list-work-${userId}`,
+        title: 'Work',
+        icon: 'list',
+        themeColor: 'linear-gradient(180deg, #4E6BA6 0%, #5F7DB8 100%)',
+        groupId: null,
+        isSystemDefault: false,
+        sortOrder: 1,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      });
+    }
+  }
+
+  return defaultId;
 }

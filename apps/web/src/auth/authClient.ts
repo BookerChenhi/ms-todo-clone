@@ -13,6 +13,7 @@ export interface StoredSession {
 }
 
 const SESSION_KEY = 'ms_todo_auth_session_v1';
+const SAVED_ACCOUNTS_KEY = 'ms_todo_saved_accounts_v1';
 const API_BASE_KEY = 'ms_todo_api_base_url_v1';
 const ICLOUD_ENABLED_PREFIX = 'ms_todo_icloud_enabled_v1_';
 const ICLOUD_SCRIPT_PREFIX = 'ms_todo_icloud_script_v1_';
@@ -42,6 +43,40 @@ export function setIcloudScriptName(userId: string, scriptName: string): void {
   localStorage.setItem(`${ICLOUD_SCRIPT_PREFIX}${userId}`, cleaned);
 }
 
+export function loadSavedAccounts(): StoredSession[] {
+  const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as StoredSession[];
+    return Array.isArray(arr) ? arr.filter((s) => Boolean(s?.token && s?.user?.id)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedAccounts(accounts: StoredSession[]): void {
+  localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(accounts));
+}
+
+export function upsertSavedAccount(session: StoredSession): void {
+  const list = loadSavedAccounts().filter((s) => s.user.id !== session.user.id);
+  list.unshift(session);
+  persistSavedAccounts(list.slice(0, 10));
+}
+
+export function removeSavedAccount(userId: string): void {
+  const list = loadSavedAccounts().filter((s) => s.user.id !== userId);
+  persistSavedAccounts(list);
+}
+
+export function switchToSavedAccount(userId: string): StoredSession | null {
+  const found = loadSavedAccounts().find((s) => s.user.id === userId) ?? null;
+  if (found) {
+    saveStoredSession(found);
+  }
+  return found;
+}
+
 export function loadStoredSession(): StoredSession | null {
   const raw = localStorage.getItem(SESSION_KEY);
   if (!raw) return null;
@@ -58,6 +93,7 @@ export function loadStoredSession(): StoredSession | null {
 
 export function saveStoredSession(session: StoredSession): void {
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  upsertSavedAccount(session);
 }
 
 export function clearStoredSession(): void {

@@ -4,15 +4,19 @@
 
 ## 一、Windows 桌面客户端（`.exe`，支持桌面贴纸模式）
 
-### 1. 下载与安装
+### 1. 下载与安装（v1.2.0，内置自动检查更新与一键自动更新）
 直接从本 GitHub 仓库下载（无需配置开发环境）：
 
 - **方式 A（推荐，GitHub Releases 页面）**：打开仓库右侧 **Releases** 下载最新版本；
 - **方式 B（直接下载仓库内置包）**：
-  - 标准安装包（约 1.7 MB，自动建桌面快捷方式）：[`releases/windows/ToDo-1.1.0-x64-Setup.exe`](../releases/windows/ToDo-1.1.0-x64-Setup.exe)
-  - 免安装便携版（约 4.0 MB，双击直接运行）：[`releases/windows/ToDo-1.1.0-Portable-x64.exe`](../releases/windows/ToDo-1.1.0-Portable-x64.exe)
+  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.2.0-x64-Setup.exe`](../releases/windows/ToDo-1.2.0-x64-Setup.exe)
+  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.2.0-Portable-x64.exe`](../releases/windows/ToDo-1.2.0-Portable-x64.exe)
+  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.2.0-x64-Setup.exe`](../releases/windows/ToDo-Local-1.2.0-x64-Setup.exe)
+  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.2.0-Portable-x64.exe`](../releases/windows/ToDo-Local-1.2.0-Portable-x64.exe)
   - 校验码见 [`releases/windows/SHA256SUMS.txt`](../releases/windows/SHA256SUMS.txt)。
 
+> **内置自动更新**：客户端启动后会自动静默检查 GitHub Releases 最新版本；有新版本时会弹出 Windows 原生通知，你可以在左下角 **「账号与设置」** 或右键系统托盘菜单中一键下载、自动 SHA-256 校验并启动安装程序完成升级。
+>
 > **Windows SmartScreen 提示说明**：开源自编译软件不含商业 EV 签名证书，首次双击若弹出蓝色保护窗口，点 **「更多信息」→「仍要运行」** 即可。
 
 ---
@@ -23,12 +27,14 @@
 
 1. **先调好你想要的位置和大小**：
    - 在普通窗口模式下，把 To Do 拖到桌面右侧（或任意心仪区域），拉成你喜欢的宽度和高度（支持拉窄至 `340px`，自动折叠侧栏变身极简任务列表）。
-2. **一键贴到桌面并锁定**：
+2. **三种方式一键贴到桌面并锁定**：
+   - 点击左下角 **「账号与设置」** → 点击 **「📌 开启桌面贴纸模式」** 按钮（最直观，也能直接调节 4 档透明度与壁纸自适应配色）；
    - 按全局快捷键 **`Ctrl + Alt + D`**（任意软件界面下均生效；若快捷键被占用会自动回退到 `Ctrl + Alt + T`）；
    - 或者**右键点击右下角系统托盘图标** → 勾选 **「📌 桌面贴纸模式（锁定背景）」**。
 3. **贴桌模式下的行为**：
    - 自动去除标题栏、窗口边框、OS 阴影与任务栏图标，**始终置底贴在桌面壁纸之上、其他应用窗口之下**；
-   - **主体完全锁定不可移动/缩放**，但勾选完成、底部新建任务、`Ctrl+V` 贴图、滚轮翻页、点开详情全部丝滑可用；
+   - **主体完全锁定不可移动/缩放**，但勾选完成、底部新建任务、编辑/删除子步骤、`Ctrl+V` 贴图、滚轮翻页、点开详情全部丝滑可用；
+   - 锁定提示位于顶部居中，不遮挡任务详情右上角的 `✓ 完成` 与 `×` 按钮；
    - 重启软件后会自动恢复上次锁定的贴桌坐标与尺寸。
 4. **随时调整位置**：
    - 再按一次 **`Ctrl + Alt + D`** 暂时退出贴桌模式 → 拖动/缩放好新位置 → 再按 **`Ctrl + Alt + D`** 重新锁定即可。

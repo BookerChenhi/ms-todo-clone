@@ -773,15 +773,56 @@ body,
   font-size: 13px;
 }
 
-.detail-step-text {
+.detail-step-text,
+.detail-step-input {
   flex: 1;
   min-width: 0;
   word-break: break-word;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--todo-text-primary);
+  padding: 3px 4px;
+  border-radius: 4px;
 }
 
-.detail-step-text.completed {
+.detail-step-input:focus {
+  background: rgba(37, 100, 207, 0.08);
+}
+
+.detail-step-text.completed,
+.detail-step-input.completed {
   text-decoration: line-through;
   color: var(--todo-text-secondary);
+}
+
+.detail-step-delete-btn {
+  border: none;
+  background: transparent;
+  color: var(--todo-text-secondary);
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.detail-step-row:hover .detail-step-delete-btn,
+.detail-step-row:focus-within .detail-step-delete-btn {
+  opacity: 1;
+}
+
+.detail-step-delete-btn:hover {
+  background: rgba(196, 43, 28, 0.12);
+  color: var(--todo-danger);
 }
 
 .detail-action-btn {
@@ -1249,4 +1290,106 @@ html[data-desktop-stick="true"] .task-row,
 html[data-desktop-stick="true"] .add-task-box,
 html[data-desktop-stick="true"] .todo-detail {
   transition: background-color 0.28s ease, color 0.24s ease, border-color 0.24s ease;
+}
+
+/* MS To Do style clickable #hashtag chips inside task titles & detail drawer */
+.task-hashtag-chip {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: rgba(37, 100, 207, 0.12);
+  color: var(--todo-accent);
+  border-radius: 4px;
+  padding: 0 5px;
+  margin: 0 1px;
+  font-size: inherit;
+  font-family: inherit;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.08s ease;
+}
+
+.task-hashtag-chip:hover {
+  background: rgba(37, 100, 207, 0.22);
+  text-decoration: underline;
+}
+
+.detail-tag-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.sidebar-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--todo-text-secondary);
+  padding: 6px 12px 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Custom Recurrence Editor inside TaskDetailDrawer */
+.recurrence-custom-panel {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--todo-border);
+  background: var(--todo-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recurrence-interval-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.recurrence-interval-input {
+  width: 60px;
+  border: 1px solid #d6d6d6;
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-family: inherit;
+  background: #ffffff;
+  color: var(--todo-text-primary);
+}
+
+.recurrence-freq-select {
+  border: 1px solid #d6d6d6;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  background: #ffffff;
+  color: var(--todo-text-primary);
+}
+
+.recurrence-weekdays-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.recurrence-weekday-btn {
+  border: 1px solid #d6d6d6;
+  background: #ffffff;
+  color: var(--todo-text-primary);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.recurrence-weekday-btn.active {
+  background: var(--todo-accent);
+  border-color: var(--todo-accent);
+  color: #ffffff;
+  font-weight: 600;
 }

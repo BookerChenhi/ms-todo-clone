@@ -3,17 +3,18 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
-  type FormEvent,
 } from 'react';
 import { Button, Input, Label, Spinner, Tooltip } from '@fluentui/react-components';
 import {
   Add20Regular,
   Alert20Regular,
+  ArrowRepeatAll20Regular,
   Attach20Regular,
   CalendarLtr20Regular,
   Checkmark16Filled,
   Checkmark20Regular,
   Delete20Regular,
+  Dismiss16Regular,
   Dismiss20Regular,
   Star20Filled,
   Star20Regular,
@@ -21,7 +22,11 @@ import {
 } from '@fluentui/react-icons';
 import {
   applyDueDateMyDayRule,
+  extractTaskHashtags,
+  formatRecurrenceLabel,
   getLocalTodayIsoDate,
+  type RecurrenceFrequency,
+  type RecurrenceRule,
   type Task,
   type TaskAttachmentMeta,
 } from '@todo/shared';
@@ -31,6 +36,8 @@ import {
   loadAttachmentObjectUrl,
   uploadTaskAttachment,
 } from '../attachments/attachmentClient';
+import { IS_LOCAL_OFFLINE_BUILD } from '../config/appMode';
+import { translate, useAppLanguage } from '../i18n';
 import {
   getNotificationPermission,
   requestNotificationPermission,
@@ -39,11 +46,13 @@ import {
 interface TaskDetailDrawerProps {
   task: Task;
   today: string;
+  userId: string;
   sessionToken: string;
   onEnsureSyncedBeforeUpload: () => Promise<void>;
   onSaveAndClose: (updated: Task) => Promise<void>;
   onSilentCommit: (updated: Task) => Promise<void>;
   onDelete: (task: Task) => Promise<void>;
+  onSelectTag?: (tag: string) => void;
   onClose: () => void;
 }
 
@@ -74,15 +83,23 @@ function localDateTimeInputToIso(val: string): string | null {
 export function TaskDetailDrawer({
   task,
   today,
+  userId,
   sessionToken,
   onEnsureSyncedBeforeUpload,
   onSaveAndClose,
   onSilentCommit,
   onDelete,
+  onSelectTag,
   onClose,
 }: TaskDetailDrawerProps) {
+  const [lang] = useAppLanguage();
+  const t = (key: Parameters<typeof translate>[1]) => translate(lang, key);
+
   const [draft, setDraft] = useState<Task>(task);
   const [newStepTitle, setNewStepTitle] = useState('');
+  const [showCustomRecurrence, setShowCustomRecurrence] = useState(
+    () => Boolean(task.recurrence && (task.recurrence.interval > 1 || (task.recurrence.daysOfWeek?.length ?? 0) > 0)),
+  );
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
@@ -91,20 +108,21 @@ export function TaskDetailDrawer({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync draft when switching to a different task
   useEffect(() => {
     setDraft(task);
     setUploadError(null);
+    setShowCustomRecurrence(
+      Boolean(task.recurrence && (task.recurrence.interval > 1 || (task.recurrence.daysOfWeek?.length ?? 0) > 0)),
+    );
   }, [task.id]);
 
-  // Load image attachment previews cleanly
   const activeAttachments = (draft.attachments ?? []).filter((a) => a.deletedAt === null);
 
   useEffect(() => {
     let cancelled = false;
     for (const att of activeAttachments) {
       if (!att.mimeType.startsWith('image/') || thumbUrls[att.id]) continue;
-      void loadAttachmentObjectUrl(att.id, sessionToken)
+      void loadAttachmentObjectUrl(att.id, sessionToken, userId)
         .then((url) => {
           if (!cancelled) {
             setThumbUrls((prev) => ({ ...prev, [att.id]: url }));
@@ -117,7 +135,7 @@ export function TaskDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [activeAttachments, sessionToken, thumbUrls]);
+  }, [activeAttachments, sessionToken, userId, thumbUrls]);
 
   function updateDraftDueDate(nextDueDate: string | null) {
     setDraft((prev) => ({
@@ -140,8 +158,7 @@ export function TaskDetailDrawer({
     }));
   }
 
-  function handleAddStep(e: FormEvent) {
-    e.preventDefault();
+  function handleAddStep() {
     const title = newStepTitle.trim();
     if (!title) return;
     const now = new Date().toISOString();
@@ -176,20 +193,59 @@ export function TaskDetailDrawer({
     }));
   }
 
+  function handleEditStepTitle(stepId: string, nextTitle: string) {
+    const now = new Date().toISOString();
+    setDraft((prev) => ({
+      ...prev,
+      steps: prev.steps.map((s) =>
+        s.id === stepId ? { ...s, title: nextTitle, updatedAt: now } : s,
+      ),
+      updatedAt: now,
+    }));
+  }
+
+  function handleCommitStepEdit(stepId: string) {
+    const now = new Date().toISOString();
+    setDraft((prev) => ({
+      ...prev,
+      steps: prev.steps.map((s) => {
+        if (s.id !== stepId) return s;
+        const trimmed = s.title.trim();
+        if (!trimmed) {
+          return { ...s, title: '', deletedAt: now, updatedAt: now };
+        }
+        return { ...s, title: trimmed, updatedAt: now };
+      }),
+      updatedAt: now,
+    }));
+  }
+
+  function handleDeleteStep(stepId: string) {
+    const now = new Date().toISOString();
+    setDraft((prev) => ({
+      ...prev,
+      steps: prev.steps.map((s) =>
+        s.id === stepId ? { ...s, deletedAt: now, updatedAt: now } : s,
+      ),
+      updatedAt: now,
+    }));
+  }
+
   async function handleFilesUpload(files: File[]) {
     if (files.length === 0) return;
     setUploading(true);
     setUploadError(null);
     try {
-      // Save current draft locally and ensure task exists on D1 before attaching
       await onSilentCommit(draft);
-      await onEnsureSyncedBeforeUpload();
+      if (!IS_LOCAL_OFFLINE_BUILD) {
+        await onEnsureSyncedBeforeUpload();
+      }
 
       const addedMetas: TaskAttachmentMeta[] = [];
       const addedUrls: Record<string, string> = {};
 
       for (const file of files) {
-        const { meta, localUrl } = await uploadTaskAttachment(draft.id, file, sessionToken);
+        const { meta, localUrl } = await uploadTaskAttachment(draft.id, file, sessionToken, userId);
         addedMetas.push(meta);
         if (meta.mimeType.startsWith('image/')) {
           addedUrls[meta.id] = localUrl;
@@ -242,7 +298,7 @@ export function TaskDetailDrawer({
 
   async function handleOpenAttachment(att: TaskAttachmentMeta) {
     try {
-      const url = await loadAttachmentObjectUrl(att.id, sessionToken);
+      const url = await loadAttachmentObjectUrl(att.id, sessionToken, userId);
       if (att.mimeType.startsWith('image/')) {
         setLightbox({ url, name: att.fileName });
       } else {
@@ -258,7 +314,7 @@ export function TaskDetailDrawer({
 
   async function handleRemoveAttachment(att: TaskAttachmentMeta) {
     try {
-      await deleteTaskAttachment(att.id, sessionToken);
+      await deleteTaskAttachment(att.id, sessionToken, userId);
       const now = new Date().toISOString();
       const updatedTask: Task = {
         ...draft,
@@ -275,11 +331,23 @@ export function TaskDetailDrawer({
   }
 
   async function handleConfirmSave() {
+    const now = new Date().toISOString();
+    // Auto-delete any step whose text was cleared to empty
+    const cleanedSteps = draft.steps.map((s) => {
+      if (s.deletedAt !== null) return s;
+      const trimmed = s.title.trim();
+      if (!trimmed) {
+        return { ...s, title: '', deletedAt: now, updatedAt: now };
+      }
+      return { ...s, title: trimmed };
+    });
+
     const finalTask: Task = {
       ...draft,
       title: draft.title.trim() || task.title,
+      steps: cleanedSteps,
       myDayDate: applyDueDateMyDayRule(task.dueDate, draft.dueDate, draft.myDayDate, today),
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
     await onSaveAndClose(finalTask);
   }
@@ -309,15 +377,11 @@ export function TaskDetailDrawer({
 
   return (
     <>
-      <aside
-        className="todo-detail"
-        aria-label="任务详情"
-        onPaste={handlePaste}
-      >
+      <aside className="todo-detail" aria-label={t('detailTitle')} onPaste={handlePaste}>
         <div className="detail-topbar">
-          <span className="detail-topbar-title">任务详情</span>
+          <span className="detail-topbar-title">{t('detailTitle')}</span>
           <div className="detail-topbar-actions">
-            <Tooltip content="保存修改并关闭" relationship="label">
+            <Tooltip content={t('detailSaveCloseTooltip')} relationship="label">
               <Button
                 id="btn-detail-confirm"
                 appearance="primary"
@@ -325,10 +389,10 @@ export function TaskDetailDrawer({
                 icon={<Checkmark20Regular />}
                 onClick={() => void handleConfirmSave()}
               >
-                完成
+                {t('detailDone')}
               </Button>
             </Tooltip>
-            <Tooltip content="关闭" relationship="label">
+            <Tooltip content={t('detailCloseTooltip')} relationship="label">
               <Button
                 id="btn-close-detail"
                 appearance="subtle"
@@ -341,7 +405,7 @@ export function TaskDetailDrawer({
         </div>
 
         <div className="detail-scroll">
-          {/* Title + Steps Card */}
+          {/* Title + Editable Steps Card */}
           <div className="detail-card">
             <div className="detail-header-row">
               <button
@@ -388,24 +452,53 @@ export function TaskDetailDrawer({
                     >
                       {step.isCompleted && <Checkmark16Filled />}
                     </button>
-                    <span className={`detail-step-text ${step.isCompleted ? 'completed' : ''}`}>
-                      {step.title}
-                    </span>
+                    <input
+                      type="text"
+                      className={`detail-step-input ${step.isCompleted ? 'completed' : ''}`}
+                      autoComplete="off"
+                      aria-autocomplete="none"
+                      value={step.title}
+                      placeholder={t('detailStepEmptyHint')}
+                      onChange={(e) => handleEditStepTitle(step.id, e.target.value)}
+                      onBlur={() => handleCommitStepEdit(step.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+                    <Tooltip content={t('detailStepDeleteTooltip')} relationship="label">
+                      <button
+                        type="button"
+                        className="detail-step-delete-btn"
+                        aria-label={t('detailStepDeleteTooltip')}
+                        onClick={() => handleDeleteStep(step.id)}
+                      >
+                        <Dismiss16Regular />
+                      </button>
+                    </Tooltip>
                   </div>
                 ))}
-              <form autoComplete="off" onSubmit={handleAddStep}>
+              <div>
                 <Input
                   id="input-add-step"
                   size="small"
                   appearance="underline"
                   autoComplete="off"
                   contentBefore={<Add20Regular />}
-                  placeholder="添加步骤"
+                  placeholder={t('detailAddStepPlaceholder')}
                   value={newStepTitle}
                   onChange={(_, data) => setNewStepTitle(data.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleAddStep();
+                    }
+                  }}
                   style={{ width: '100%' }}
                 />
-              </form>
+              </div>
             </div>
           </div>
 
@@ -423,41 +516,55 @@ export function TaskDetailDrawer({
               }
             >
               <WeatherSunny20Regular />
-              <span>
-                {draft.myDayDate === today ? '已添加到「我的一天」' : '添加到「我的一天」'}
-              </span>
+              <span>{draft.myDayDate === today ? t('detailInMyDay') : t('detailAddMyDay')}</span>
             </button>
           </div>
 
-          {/* Remind Me (Windows Push Notification) */}
+          {/* Remind Me (Windows Native / Browser Push Notification) */}
           <div className="detail-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <Label htmlFor="input-reminder-at" size="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Alert20Regular fontSize={16} /> 提醒我（系统推送通知）
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 8,
+              }}
+            >
+              <Label
+                htmlFor="input-reminder-at"
+                size="small"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <Alert20Regular fontSize={16} /> {t('detailRemindLabel')}
               </Label>
-              {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
-                <Button
-                  size="small"
-                  appearance="subtle"
-                  onClick={() => void requestNotificationPermission().then(setNotifPerm)}
-                >
-                  开启通知权限
-                </Button>
+              {notifPerm === 'native-desktop' ? (
+                <span style={{ fontSize: 11, opacity: 0.78 }}>{t('detailRemindDesktopReady')}</span>
+              ) : (
+                notifPerm !== 'granted' &&
+                notifPerm !== 'unsupported' && (
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    onClick={() => void requestNotificationPermission().then(setNotifPerm)}
+                  >
+                    {t('detailEnableNotifBtn')}
+                  </Button>
+                )
               )}
             </div>
             <div className="quick-preset-row">
               <button type="button" className="preset-chip" onClick={setQuickReminderLaterToday}>
-                3 小时后
+                {t('detailPreset3h')}
               </button>
               <button
                 type="button"
                 className="preset-chip"
                 onClick={setQuickReminderTomorrowMorning}
               >
-                明天 09:00
+                {t('detailPresetTomorrow9')}
               </button>
               <button type="button" className="preset-chip" onClick={setQuickReminderNextWeek}>
-                下周 09:00
+                {t('detailPresetNextWeek9')}
               </button>
               {draft.reminderAt && (
                 <button
@@ -465,7 +572,7 @@ export function TaskDetailDrawer({
                   className="preset-chip"
                   onClick={() => void updateDraftReminder(null)}
                 >
-                  清除提醒
+                  {t('detailPresetClearRemind')}
                 </button>
               )}
             </div>
@@ -485,7 +592,7 @@ export function TaskDetailDrawer({
               size="small"
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 8 }}
             >
-              <CalendarLtr20Regular fontSize={16} /> 截止日期（设为今天自动加入「我的一天」）
+              <CalendarLtr20Regular fontSize={16} /> {t('detailDueLabel')}
             </Label>
             <div className="quick-preset-row">
               <button
@@ -494,7 +601,7 @@ export function TaskDetailDrawer({
                 className={`preset-chip ${draft.dueDate === today ? 'active' : ''}`}
                 onClick={() => updateDraftDueDate(today)}
               >
-                今天
+                {t('detailPresetToday')}
               </button>
               <button
                 id="btn-due-tomorrow"
@@ -502,14 +609,14 @@ export function TaskDetailDrawer({
                 className={`preset-chip ${draft.dueDate === tomorrowYmd ? 'active' : ''}`}
                 onClick={() => updateDraftDueDate(tomorrowYmd)}
               >
-                明天
+                {t('detailPresetTomorrow')}
               </button>
               <button
                 type="button"
                 className={`preset-chip ${draft.dueDate === nextWeekYmd ? 'active' : ''}`}
                 onClick={() => updateDraftDueDate(nextWeekYmd)}
               >
-                下周
+                {t('detailPresetNextWeek')}
               </button>
               {draft.dueDate && (
                 <button
@@ -518,7 +625,7 @@ export function TaskDetailDrawer({
                   className="preset-chip"
                   onClick={() => updateDraftDueDate(null)}
                 >
-                  清除
+                  {t('detailPresetClear')}
                 </button>
               )}
             </div>
@@ -531,17 +638,232 @@ export function TaskDetailDrawer({
             />
           </div>
 
+          {/* Repeat / Recurrence (Daily / Weekdays / Weekly / Monthly / Yearly / Custom) */}
+          <div className="detail-card">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 8,
+              }}
+            >
+              <Label size="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <ArrowRepeatAll20Regular fontSize={16} />
+                {lang === 'en' ? 'Repeat' : '重复循环'}
+              </Label>
+              {draft.recurrence && (
+                <span style={{ fontSize: 11, opacity: 0.85, fontWeight: 500 }}>
+                  {formatRecurrenceLabel(draft.recurrence, lang)}
+                </span>
+              )}
+            </div>
+            <div className="quick-preset-row">
+              {(
+                [
+                  { freq: 'daily', zh: '每天', en: 'Daily' },
+                  { freq: 'weekdays', zh: '工作日', en: 'Weekdays' },
+                  { freq: 'weekly', zh: '每周', en: 'Weekly' },
+                  { freq: 'monthly', zh: '每月', en: 'Monthly' },
+                  { freq: 'yearly', zh: '每年', en: 'Yearly' },
+                ] as Array<{ freq: RecurrenceFrequency; zh: string; en: string }>
+              ).map((opt) => {
+                const isActive =
+                  draft.recurrence?.frequency === opt.freq &&
+                  (draft.recurrence?.interval ?? 1) === 1 &&
+                  (draft.recurrence?.daysOfWeek?.length ?? 0) === 0;
+                return (
+                  <button
+                    key={opt.freq}
+                    type="button"
+                    className={`preset-chip ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      const nextRule: RecurrenceRule = { frequency: opt.freq, interval: 1 };
+                      setShowCustomRecurrence(false);
+                      setDraft((prev) => {
+                        const nextDue = prev.dueDate ?? today;
+                        return {
+                          ...prev,
+                          recurrence: nextRule,
+                          dueDate: nextDue,
+                          myDayDate: applyDueDateMyDayRule(prev.dueDate, nextDue, prev.myDayDate, today),
+                          updatedAt: new Date().toISOString(),
+                        };
+                      });
+                    }}
+                  >
+                    {lang === 'en' ? opt.en : opt.zh}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className={`preset-chip ${showCustomRecurrence ? 'active' : ''}`}
+                onClick={() => {
+                  setShowCustomRecurrence((v) => !v);
+                  if (!draft.recurrence) {
+                    setDraft((prev) => {
+                      const nextDue = prev.dueDate ?? today;
+                      return {
+                        ...prev,
+                        recurrence: { frequency: 'weekly', interval: 1 },
+                        dueDate: nextDue,
+                        myDayDate: applyDueDateMyDayRule(prev.dueDate, nextDue, prev.myDayDate, today),
+                        updatedAt: new Date().toISOString(),
+                      };
+                    });
+                  }
+                }}
+              >
+                {lang === 'en' ? 'Custom' : '自定义'}
+              </button>
+              {draft.recurrence && (
+                <button
+                  type="button"
+                  className="preset-chip"
+                  onClick={() => {
+                    setShowCustomRecurrence(false);
+                    setDraft((prev) => ({
+                      ...prev,
+                      recurrence: null,
+                      updatedAt: new Date().toISOString(),
+                    }));
+                  }}
+                >
+                  {lang === 'en' ? 'Never' : '不重复'}
+                </button>
+              )}
+            </div>
+
+            {showCustomRecurrence && draft.recurrence && (
+              <div className="recurrence-custom-panel">
+                <div className="recurrence-interval-row">
+                  <span>{lang === 'en' ? 'Every' : '每'}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    className="recurrence-interval-input"
+                    value={draft.recurrence.interval}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(365, Number(e.target.value) || 1));
+                      setDraft((prev) =>
+                        prev.recurrence
+                          ? {
+                              ...prev,
+                              recurrence: { ...prev.recurrence, interval: val },
+                              updatedAt: new Date().toISOString(),
+                            }
+                          : prev,
+                      );
+                    }}
+                  />
+                  <select
+                    className="recurrence-freq-select"
+                    value={
+                      draft.recurrence.frequency === 'weekdays'
+                        ? 'daily'
+                        : draft.recurrence.frequency
+                    }
+                    onChange={(e) => {
+                      const freq = e.target.value as RecurrenceFrequency;
+                      setDraft((prev) =>
+                        prev.recurrence
+                          ? {
+                              ...prev,
+                              recurrence: {
+                                ...prev.recurrence,
+                                frequency: freq,
+                                daysOfWeek: freq === 'weekly' ? prev.recurrence.daysOfWeek : undefined,
+                              },
+                              updatedAt: new Date().toISOString(),
+                            }
+                          : prev,
+                      );
+                    }}
+                  >
+                    <option value="daily">{lang === 'en' ? 'Day(s)' : '天'}</option>
+                    <option value="weekly">{lang === 'en' ? 'Week(s)' : '周'}</option>
+                    <option value="monthly">{lang === 'en' ? 'Month(s)' : '个月'}</option>
+                    <option value="yearly">{lang === 'en' ? 'Year(s)' : '年'}</option>
+                  </select>
+                </div>
+
+                {draft.recurrence.frequency === 'weekly' && (
+                  <div className="recurrence-weekdays-row">
+                    {(lang === 'en'
+                      ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+                      : ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+                    ).map((label, dayIdx) => {
+                      const selected = (draft.recurrence?.daysOfWeek ?? []).includes(dayIdx);
+                      return (
+                        <button
+                          key={dayIdx}
+                          type="button"
+                          className={`recurrence-weekday-btn ${selected ? 'active' : ''}`}
+                          onClick={() => {
+                            setDraft((prev) => {
+                              if (!prev.recurrence) return prev;
+                              const cur = prev.recurrence.daysOfWeek ?? [];
+                              const nextDays = cur.includes(dayIdx)
+                                ? cur.filter((d) => d !== dayIdx)
+                                : [...cur, dayIdx].sort((a, b) => a - b);
+                              return {
+                                ...prev,
+                                recurrence: {
+                                  ...prev.recurrence,
+                                  daysOfWeek: nextDays.length > 0 ? nextDays : undefined,
+                                },
+                                updatedAt: new Date().toISOString(),
+                              };
+                            });
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Clickable #Hashtags discovered in this task */}
+          {extractTaskHashtags(draft).length > 0 && (
+            <div className="detail-card">
+              <Label size="small">{lang === 'en' ? 'Tags (#category)' : '所属标签（点击查看同类任务）'}</Label>
+              <div className="detail-tag-bar">
+                {extractTaskHashtags(draft).map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className="task-hashtag-chip"
+                    onClick={() => {
+                      onSelectTag?.(tag);
+                      onClose();
+                    }}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Notes + Ctrl+V Paste Image/File Attachments */}
           <div className="detail-card">
             <textarea
               id="input-detail-notes"
               className="detail-notes"
-              placeholder="添加备注…（可直接 Ctrl+V 粘贴截图或文件上传同步）"
+              placeholder={t('detailNotesPlaceholder')}
               value={draft.notes}
               onChange={(e) => setDraft((prev) => ({ ...prev, notes: e.target.value }))}
             />
             <div className="paste-hint">
-              <span>支持 Ctrl+V 粘贴截图或上传任意文件（多端同步）</span>
+              <span>
+                {IS_LOCAL_OFFLINE_BUILD ? t('detailPasteHintLocal') : t('detailPasteHintCloud')}
+              </span>
               <Button
                 id="btn-upload-attachment"
                 size="small"
@@ -550,7 +872,7 @@ export function TaskDetailDrawer({
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
               >
-                添加文件
+                {t('detailAddFileBtn')}
               </Button>
               <input
                 ref={fileInputRef}
@@ -609,7 +931,7 @@ export function TaskDetailDrawer({
                         appearance="subtle"
                         size="small"
                         icon={<Dismiss20Regular />}
-                        aria-label="删除附件"
+                        aria-label={t('detailDeleteAttachment')}
                         onClick={() => void handleRemoveAttachment(att)}
                       />
                     </div>
@@ -628,9 +950,8 @@ export function TaskDetailDrawer({
             icon={<Checkmark20Regular />}
             onClick={() => void handleConfirmSave()}
           >
-            √ 保存修改
+            {t('detailSaveChanges')}
           </Button>
-          <span>多端实时云同步</span>
           <Button
             id="btn-delete-task"
             appearance="subtle"
@@ -656,10 +977,10 @@ export function TaskDetailDrawer({
                 a.click();
               }}
             >
-              下载原图
+              {lang === 'en' ? 'Download' : '下载原图'}
             </Button>
             <Button size="small" appearance="secondary" onClick={() => setLightbox(null)}>
-              关闭
+              {t('detailCloseTooltip')}
             </Button>
           </div>
         </div>

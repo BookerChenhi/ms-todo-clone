@@ -1,6 +1,10 @@
 import type { Task } from '@todo/shared';
+import { isDesktopApp, sendDesktopNotification } from '../desktop/desktopBridge';
+import { getSavedLanguage } from '../i18n';
 
 const NOTIFIED_STORAGE_KEY = 'ms_todo_notified_reminders_v1';
+
+export type AppNotificationStatus = NotificationPermission | 'unsupported' | 'native-desktop';
 
 let audioCtx: AudioContext | null = null;
 
@@ -71,16 +75,20 @@ export function playReminderChime(): void {
   }
 }
 
-export function getNotificationPermission(): NotificationPermission | 'unsupported' {
+export function getNotificationPermission(): AppNotificationStatus {
+  if (isDesktopApp()) {
+    return 'native-desktop';
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
   return Notification.permission;
 }
 
-export async function requestNotificationPermission(): Promise<
-  NotificationPermission | 'unsupported'
-> {
+export async function requestNotificationPermission(): Promise<AppNotificationStatus> {
+  if (isDesktopApp()) {
+    return 'native-desktop';
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
@@ -113,17 +121,48 @@ function saveNotifiedSet(set: Set<string>): void {
   }
 }
 
+export async function sendTestPushNotification(): Promise<boolean> {
+  const lang = getSavedLanguage();
+  const title = lang === 'en' ? 'To Do Test Reminder' : 'To Do 测试通知';
+  const body =
+    lang === 'en'
+      ? 'Native Windows push notifications are working properly!'
+      : 'Windows 原生系统推送通知工作正常！';
+
+  playReminderChime();
+
+  if (isDesktopApp()) {
+    return await sendDesktopNotification(title, body);
+  }
+  if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    new Notification(title, { body, icon: '/icon.svg' });
+    return true;
+  }
+  return false;
+}
+
 export function fireTaskPushNotification(task: Task, onSelectTask?: (taskId: string) => void): void {
   playReminderChime();
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
-
-  const title = `To Do 提醒：${task.title}`;
+  const lang = getSavedLanguage();
+  const title = lang === 'en' ? `To Do Reminder: ${task.title}` : `To Do 提醒：${task.title}`;
   const body = task.notes?.trim()
     ? task.notes.trim().slice(0, 120)
     : task.dueDate
-      ? `截止日期：${task.dueDate}`
-      : '点击查看任务详情';
+      ? lang === 'en'
+        ? `Due date: ${task.dueDate}`
+        : `截止日期：${task.dueDate}`
+      : lang === 'en'
+        ? 'Click to view task details'
+        : '点击查看任务详情';
+
+  // In Windows Tauri Desktop EXE, always use native Windows Toast notifications instead of WebView2 Notification API
+  if (isDesktopApp()) {
+    void sendDesktopNotification(title, body);
+    return;
+  }
+
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
 
   try {
     const notif = new Notification(title, {

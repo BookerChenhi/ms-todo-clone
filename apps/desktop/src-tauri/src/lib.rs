@@ -1,9 +1,13 @@
 mod config;
 mod hotkey;
+mod notify;
 mod stick_style;
+mod updater;
 mod wallpaper;
 
 use config::{load_config, save_config, AdaptiveColorMode, DesktopConfig, WindowBounds};
+use notify::send_windows_toast;
+use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Duration;
 use stick_style::build_stick_eval_script;
@@ -12,7 +16,24 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent, Wry,
 };
+use updater::{
+    check_latest_release, current_version, download_and_launch_installer, is_local_edition,
+    DesktopUpdateInfo,
+};
 use wallpaper::{sample_desktop_background, BackgroundSample};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopStatePayload {
+    pub is_desktop: bool,
+    pub version: String,
+    pub edition: &'static str,
+    pub stick_mode: bool,
+    pub stick_opacity: u8,
+    pub color_mode: AdaptiveColorMode,
+    pub hotkey_label: &'static str,
+    pub update_info: Option<DesktopUpdateInfo>,
+}
 
 struct TrayMenuHandles {
     stick_item: CheckMenuItem<Wry>,
@@ -23,13 +44,57 @@ struct TrayMenuHandles {
     color_auto: CheckMenuItem<Wry>,
     color_dark: CheckMenuItem<Wry>,
     color_light: CheckMenuItem<Wry>,
+    update_item: MenuItem<Wry>,
 }
 
 struct DesktopState {
     config: Mutex<DesktopConfig>,
     last_sample: Mutex<BackgroundSample>,
     hotkey_label: Mutex<&'static str>,
+    update_info: Mutex<Option<DesktopUpdateInfo>>,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
+}
+
+fn build_state_payload(app: &AppHandle) -> DesktopStatePayload {
+    let state = app.state::<DesktopState>();
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let hotkey_label = state
+        .hotkey_label
+        .lock()
+        .map(|g| *g)
+        .unwrap_or("Ctrl+Alt+D");
+    let update_info = state
+        .update_info
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(None);
+
+    DesktopStatePayload {
+        is_desktop: true,
+        version: current_version().to_string(),
+        edition: if is_local_edition() { "local" } else { "cloud" },
+        stick_mode: cfg.stick_mode,
+        stick_opacity: cfg.stick_opacity,
+        color_mode: cfg.color_mode,
+        hotkey_label,
+        update_info,
+    }
+}
+
+fn broadcast_state_to_webview(app: &AppHandle) {
+    let payload = build_state_payload(app);
+    if let Ok(json) = serde_json::to_string(&payload) {
+        if let Some(window) = app.get_webview_window("main") {
+            let js = format!(
+                "window.dispatchEvent(new CustomEvent('ms-todo-desktop-state', {{ detail: {json} }}));"
+            );
+            let _ = window.eval(&js);
+        }
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -146,7 +211,7 @@ fn apply_desktop_mode(app: &AppHandle, restore_saved_bounds: bool) {
                 });
                 if let Ok(mut guard) = state.config.lock() {
                     *guard = cfg.clone();
-                }
+                };
                 save_config(app, &cfg);
             }
 
@@ -172,10 +237,11 @@ fn apply_desktop_mode(app: &AppHandle, restore_saved_bounds: bool) {
     let sample = sample_for_window(app, &cfg);
     if let Ok(mut guard) = state.last_sample.lock() {
         *guard = sample;
-    }
+    };
 
     sync_tray_checkmarks(app, &cfg);
     inject_current_style(app);
+    broadcast_state_to_webview(app);
 }
 
 fn toggle_stick_mode(app: &AppHandle) {
@@ -227,10 +293,99 @@ fn resample_wallpaper_now(app: &AppHandle) {
     let sample = sample_for_window(app, &cfg);
     if let Ok(mut guard) = state.last_sample.lock() {
         *guard = sample;
-    }
+    };
     if cfg.stick_mode {
         inject_current_style(app);
     }
+    broadcast_state_to_webview(app);
+}
+
+fn run_update_check_and_notify(app: &AppHandle, notify_if_available: bool) -> Result<DesktopUpdateInfo, String> {
+    let info = check_latest_release()?;
+    {
+        let state = app.state::<DesktopState>();
+        if let Ok(mut guard) = state.update_info.lock() {
+            *guard = Some(info.clone());
+        };
+        if info.has_update {
+            if let Ok(guard) = state.tray_handles.lock() {
+                if let Some(handles) = guard.as_ref() {
+                    let _ = handles
+                        .update_item
+                        .set_text(format!("⬇️ 发现新版本 v{}（点击自动更新）", info.latest_version));
+                }
+            };
+        }
+    }
+    broadcast_state_to_webview(app);
+    if notify_if_available && info.has_update {
+        let _ = send_windows_toast(
+            &format!("To Do 发现新版本 v{}", info.latest_version),
+            "打开「账号与设置」或右键托盘图标即可一键自动更新",
+        );
+    }
+    Ok(info)
+}
+
+// --- Tauri IPC Commands exposed cleanly to WebView (both Local & Remote HTTPS origins) ---
+
+#[tauri::command]
+fn get_desktop_state(app: AppHandle) -> DesktopStatePayload {
+    build_state_payload(&app)
+}
+
+#[tauri::command]
+fn toggle_stick_mode_cmd(app: AppHandle) -> DesktopStatePayload {
+    toggle_stick_mode(&app);
+    build_state_payload(&app)
+}
+
+#[tauri::command]
+fn set_stick_opacity_cmd(app: AppHandle, opacity: u8) -> DesktopStatePayload {
+    set_stick_opacity(&app, opacity);
+    build_state_payload(&app)
+}
+
+#[tauri::command]
+fn set_color_mode_cmd(app: AppHandle, mode: AdaptiveColorMode) -> DesktopStatePayload {
+    set_color_mode(&app, mode);
+    build_state_payload(&app)
+}
+
+#[tauri::command]
+fn resample_wallpaper_cmd(app: AppHandle) -> DesktopStatePayload {
+    resample_wallpaper_now(&app);
+    build_state_payload(&app)
+}
+
+#[tauri::command]
+fn send_native_notification_cmd(title: String, body: String) -> Result<(), String> {
+    send_windows_toast(&title, &body)
+}
+
+#[tauri::command]
+async fn check_for_updates_cmd(app: AppHandle) -> Result<DesktopUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || run_update_check_and_notify(&app, false))
+        .await
+        .map_err(|e| format!("检查更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn install_update_cmd(
+    app: AppHandle,
+    download_url: String,
+    expected_sha256: Option<String>,
+) -> Result<(), String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        download_and_launch_installer(&download_url, expected_sha256.as_deref())
+    })
+    .await
+    .map_err(|e| format!("更新任务异常: {e}"))?;
+
+    result?;
+    // Exit current process so the NSIS installer can cleanly overwrite and relaunch
+    app.exit(0);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -240,11 +395,23 @@ pub fn run() {
             config: Mutex::new(DesktopConfig::default()),
             last_sample: Mutex::new(BackgroundSample::fallback_dark()),
             hotkey_label: Mutex::new("Ctrl+Alt+D"),
+            update_info: Mutex::new(None),
             tray_handles: Mutex::new(None),
         })
+        .invoke_handler(tauri::generate_handler![
+            get_desktop_state,
+            toggle_stick_mode_cmd,
+            set_stick_opacity_cmd,
+            set_color_mode_cmd,
+            resample_wallpaper_cmd,
+            send_native_notification_cmd,
+            check_for_updates_cmd,
+            install_update_cmd,
+        ])
         .on_page_load(|window, _payload| {
             let app = window.app_handle();
             inject_current_style(app);
+            broadcast_state_to_webview(app);
         })
         .setup(|app| {
             let app_handle = app.handle().clone();
@@ -256,11 +423,13 @@ pub fn run() {
                 };
             }
 
-            // Optional custom server URL override from desktop-config.json
-            if let Some(custom_url) = loaded_cfg.server_url.as_deref() {
-                if let Ok(parsed) = custom_url.parse() {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.navigate(parsed);
+            // Optional custom server URL override from desktop-config.json (Cloud edition only)
+            if !is_local_edition() {
+                if let Some(custom_url) = loaded_cfg.server_url.as_deref() {
+                    if let Ok(parsed) = custom_url.parse() {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.navigate(parsed);
+                        }
                     }
                 }
             }
@@ -273,8 +442,11 @@ pub fn run() {
                     toggle_stick_mode(&handle);
                 });
             });
-            if let Ok(mut guard) = app.state::<DesktopState>().hotkey_label.lock() {
-                *guard = registered_hotkey;
+            {
+                let state = app.state::<DesktopState>();
+                if let Ok(mut guard) = state.hotkey_label.lock() {
+                    *guard = registered_hotkey;
+                };
             }
 
             let stick_label = if registered_hotkey.is_empty() {
@@ -294,7 +466,6 @@ pub fn run() {
                 None::<&str>,
             )?;
 
-            // Opacity submenu (Opaque -> Ultra Translucent)
             let op_100 = CheckMenuItem::with_id(
                 app,
                 "opacity_100",
@@ -334,7 +505,6 @@ pub fn run() {
                 &[&op_100, &op_85, &op_68, &op_45],
             )?;
 
-            // Adaptive background color submenu
             let color_auto = CheckMenuItem::with_id(
                 app,
                 "color_auto",
@@ -374,8 +544,15 @@ pub fn run() {
             )?;
 
             let sep2 = PredefinedMenuItem::separator(app)?;
+            let update_item = MenuItem::with_id(
+                app,
+                "check_update",
+                &format!("检查更新（当前 v{}）", current_version()),
+                true,
+                None::<&str>,
+            )?;
             let settings_item =
-                MenuItem::with_id(app, "open_settings", "账号与服务器设置", true, None::<&str>)?;
+                MenuItem::with_id(app, "open_settings", "账号与系统设置", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "刷新页面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
 
@@ -388,23 +565,28 @@ pub fn run() {
                     &opacity_submenu,
                     &color_submenu,
                     &sep2,
+                    &update_item,
                     &settings_item,
                     &reload_item,
                     &quit_item,
                 ],
             )?;
 
-            if let Ok(mut guard) = app.state::<DesktopState>().tray_handles.lock() {
-                *guard = Some(TrayMenuHandles {
-                    stick_item,
-                    op_100,
-                    op_85,
-                    op_68,
-                    op_45,
-                    color_auto,
-                    color_dark,
-                    color_light,
-                });
+            {
+                let state = app.state::<DesktopState>();
+                if let Ok(mut guard) = state.tray_handles.lock() {
+                    *guard = Some(TrayMenuHandles {
+                        stick_item,
+                        op_100,
+                        op_85,
+                        op_68,
+                        op_45,
+                        color_auto,
+                        color_dark,
+                        color_light,
+                        update_item,
+                    });
+                };
             }
 
             let tooltip = if registered_hotkey.is_empty() {
@@ -428,6 +610,50 @@ pub fn run() {
                     "color_dark" => set_color_mode(app, AdaptiveColorMode::DarkBg),
                     "color_light" => set_color_mode(app, AdaptiveColorMode::LightBg),
                     "resample_wallpaper" => resample_wallpaper_now(app),
+                    "check_update" => {
+                        let handle = app.clone();
+                        let existing_update = handle
+                            .state::<DesktopState>()
+                            .update_info
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+
+                        if let Some(info) = existing_update.filter(|i| i.has_update && i.download_url.is_some()) {
+                            let url = info.download_url.unwrap();
+                            let sha = info.expected_sha256;
+                            std::thread::spawn(move || {
+                                let _ = send_windows_toast(
+                                    &format!("正在下载 To Do v{}", info.latest_version),
+                                    "下载并校验完成后将自动启动更新程序…",
+                                );
+                                match download_and_launch_installer(&url, sha.as_deref()) {
+                                    Ok(()) => handle.exit(0),
+                                    Err(err) => {
+                                        let _ = send_windows_toast("自动更新失败", &err);
+                                    }
+                                }
+                            });
+                        } else {
+                            std::thread::spawn(move || match run_update_check_and_notify(&handle, false) {
+                                Ok(info) if info.has_update => {
+                                    let _ = send_windows_toast(
+                                        &format!("发现新版本 v{}", info.latest_version),
+                                        "再次点击托盘更新或在「账号与设置」中点击一键自动更新",
+                                    );
+                                }
+                                Ok(info) => {
+                                    let _ = send_windows_toast(
+                                        "To Do 已是最新版本",
+                                        &format!("当前版本 v{} 已是最新", info.current_version),
+                                    );
+                                }
+                                Err(err) => {
+                                    let _ = send_windows_toast("检查更新失败", &err);
+                                }
+                            });
+                        }
+                    }
                     "open_settings" => {
                         show_main_window(app);
                         if let Some(window) = app.get_webview_window("main") {
@@ -467,6 +693,13 @@ pub fn run() {
                 apply_desktop_mode(&app_handle, true);
             }
 
+            // Silent background auto-update check 6 seconds after launch
+            let update_app = app_handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(6));
+                let _ = run_update_check_and_notify(&update_app, true);
+            });
+
             // Light wallpaper auto-adaptation poller (handles Windows wallpaper slideshows / Spotlight)
             let poll_app = app_handle.clone();
             std::thread::spawn(move || loop {
@@ -505,7 +738,7 @@ pub fn run() {
                     if changed {
                         if let Ok(mut guard) = state.last_sample.lock() {
                             *guard = next;
-                        }
+                        };
                         inject_current_style(&handle);
                     }
                 });
@@ -514,12 +747,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            // Clicking X hides window to the Windows system tray so reminder notifications keep running
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
             }
-            // Keep pinned at bottom Z-order when user interacts with tasks in Stick mode
             WindowEvent::Focused(true) => {
                 let is_stick = window
                     .app_handle()

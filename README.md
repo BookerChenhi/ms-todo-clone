@@ -6,17 +6,19 @@
 
 ---
 
-## Windows 客户端 `.exe` 直接下载（v1.1.0，支持桌面贴纸模式）
+## Windows 客户端 `.exe` 直接下载（v1.2.0，内置自动更新 + 桌面贴纸 + 原生系统推送）
 
-已预编译好 Windows 64 位安装包与便携版，直接点击即可从本仓库下载（无需配置 Rust / Node 环境）：
+已预编译好 **云同步版** 与 **纯本地离线版** 两套 Windows 64 位安装包与便携版（均支持桌面贴纸锁定、自适应壁纸配色、Windows 原生推送通知与自动检查/一键自动更新）：
 
-| 下载版本 | 文件大小 | 特点 | GitHub 直接下载 |
-| --- | --- | --- | --- |
-| **标准安装包（推荐）** | 1.7 MB | 自动安装到开始菜单与桌面快捷方式 | [ToDo-1.1.0-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.1.0-x64-Setup.exe) |
-| **免安装便携版** | 4.0 MB | 单文件双击即用，免安装 | [ToDo-1.1.0-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.1.0-Portable-x64.exe) |
-| **GitHub Releases 页面** | — | 全部历史版本与校验码 | [打开 Releases 页面](https://github.com/BookerChenhi/ms-todo-clone/releases) |
+| 下载版本 | 特点 | GitHub 直接下载 |
+| --- | --- | --- |
+| **云同步版 — 标准安装包（推荐）** | 多端云同步（CF / 自有服务器），自动建快捷方式 | [ToDo-1.2.0-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.2.0-x64-Setup.exe) |
+| **云同步版 — 免安装便携版** | 单文件双击即用 | [ToDo-1.2.0-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.2.0-Portable-x64.exe) |
+| **纯本地离线版 — 标准安装包** | **100% 离线本机运行**，免服务器免登录，支持本地附件与 JSON 备份 | [ToDo-Local-1.2.0-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.2.0-x64-Setup.exe) |
+| **纯本地离线版 — 免安装便携版** | 纯本地离线单文件双击即用 | [ToDo-Local-1.2.0-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.2.0-Portable-x64.exe) |
+| **GitHub Releases 页面** | 全部历史版本、更新日志与 SHA-256 校验码 | [打开 Releases 页面](https://github.com/BookerChenhi/ms-todo-clone/releases) |
 
-> **亮点**：按全局快捷键 **`Ctrl + Alt + D`** 或右键右下角托盘图标，即可将 To Do **贴在桌面壁纸上锁定不可移动（只能操作任务）**，支持 **4 档透明/不透明** 与 **自动采样桌面壁纸颜色自适应深浅文字**！详细用法见 [教程三：客户端使用指南](docs/GUIDE_WINDOWS_AND_IOS.md)。
+> **亮点**：可在 **「账号与设置」** 直接点击开启桌面贴纸模式（或按全局快捷键 **`Ctrl + Alt + D`** / 右键托盘图标），将 To Do 贴在桌面壁纸上锁定不可移动、只能操作任务；支持中文/英文切换、多账号一键切换、子步骤点击编辑/清空自动删除与自动更新！详细用法见 [教程三：客户端使用指南](docs/GUIDE_WINDOWS_AND_IOS.md)。
 
 ---
 

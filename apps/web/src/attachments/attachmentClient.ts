@@ -1,12 +1,16 @@
 import type { TaskAttachmentMeta } from '@todo/shared';
 import { getApiBaseUrl } from '../auth/authClient';
+import { IS_LOCAL_OFFLINE_BUILD } from '../config/appMode';
+import { getUserDb } from '../db/localDb';
 
 const DEFAULT_MAX_UPLOAD_BYTES = 700 * 1024;
+const LOCAL_MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const IMAGE_COMPRESS_THRESHOLD = 420 * 1024;
 
 let cachedMaxAttachmentBytes: number | null = null;
 
 export async function getServerMaxAttachmentBytes(): Promise<number> {
+  if (IS_LOCAL_OFFLINE_BUILD) return LOCAL_MAX_UPLOAD_BYTES;
   if (cachedMaxAttachmentBytes !== null) return cachedMaxAttachmentBytes;
   try {
     const res = await fetch(`${getApiBaseUrl()}/api/health`);
@@ -44,7 +48,6 @@ async function compressImageIfNeeded(
   mimeType: string;
   fileName: string;
 }> {
-  // Only compress large images aggressively when backend limit is small (e.g. D1 700KB) or image > 2MB
   const threshold = maxUploadBytes <= 1024 * 1024 ? IMAGE_COMPRESS_THRESHOLD : 2 * 1024 * 1024;
   if (!file.type.startsWith('image/') || file.size <= threshold) {
     return {
@@ -106,11 +109,42 @@ export async function uploadTaskAttachment(
   taskId: string,
   file: File,
   sessionToken: string,
+  userId = 'local-offline',
 ): Promise<{ meta: TaskAttachmentMeta; localUrl: string }> {
   const maxBytes = await getServerMaxAttachmentBytes();
   const prepared = await compressImageIfNeeded(file, maxBytes);
   if (prepared.blob.size > maxBytes) {
-    throw new Error(`文件过大：当前服务器单个附件上限为 ${formatFileSize(maxBytes)}`);
+    throw new Error(`文件过大：当前上限为 ${formatFileSize(maxBytes)}`);
+  }
+
+  if (IS_LOCAL_OFFLINE_BUILD) {
+    const id = `att-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    const db = getUserDb(userId);
+    await db.localAttachments.put({
+      id,
+      taskId,
+      fileName: prepared.fileName,
+      mimeType: prepared.mimeType,
+      sizeBytes: prepared.blob.size,
+      blob: prepared.blob,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    });
+    const meta: TaskAttachmentMeta = {
+      id,
+      taskId,
+      fileName: prepared.fileName,
+      mimeType: prepared.mimeType,
+      sizeBytes: prepared.blob.size,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    const localUrl = URL.createObjectURL(prepared.blob);
+    blobUrlCache.set(id, localUrl);
+    return { meta, localUrl };
   }
 
   const dataBase64 = await blobToBase64(prepared.blob);
@@ -149,9 +183,21 @@ export async function uploadTaskAttachment(
 export async function loadAttachmentObjectUrl(
   attachmentId: string,
   sessionToken: string,
+  userId = 'local-offline',
 ): Promise<string> {
   const cached = blobUrlCache.get(attachmentId);
   if (cached) return cached;
+
+  if (IS_LOCAL_OFFLINE_BUILD) {
+    const db = getUserDb(userId);
+    const rec = await db.localAttachments.get(attachmentId);
+    if (!rec || rec.deletedAt) {
+      throw new Error('本地附件不存在或已删除');
+    }
+    const url = URL.createObjectURL(rec.blob);
+    blobUrlCache.set(attachmentId, url);
+    return url;
+  }
 
   const res = await fetch(`${getApiBaseUrl()}/api/attachments/${encodeURIComponent(attachmentId)}`, {
     headers: {
@@ -170,15 +216,24 @@ export async function loadAttachmentObjectUrl(
 export async function deleteTaskAttachment(
   attachmentId: string,
   sessionToken: string,
+  userId = 'local-offline',
 ): Promise<void> {
-  const res = await fetch(`${getApiBaseUrl()}/api/attachments/${encodeURIComponent(attachmentId)}`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${sessionToken}`,
-    },
-  });
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`删除附件失败 (${res.status})`);
+  if (IS_LOCAL_OFFLINE_BUILD) {
+    const db = getUserDb(userId);
+    await db.localAttachments.delete(attachmentId);
+  } else {
+    const res = await fetch(
+      `${getApiBaseUrl()}/api/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${sessionToken}`,
+        },
+      },
+    );
+    if (!res.ok && res.status !== 404) {
+      throw new Error(`删除附件失败 (${res.status})`);
+    }
   }
   const cached = blobUrlCache.get(attachmentId);
   if (cached) {

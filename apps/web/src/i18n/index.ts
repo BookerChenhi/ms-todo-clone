@@ -1,0 +1,306 @@
+import { useEffect, useState } from 'react';
+
+export type AppLanguage = 'zh' | 'en';
+
+const LANG_STORAGE_KEY = 'ms_todo_lang_v1';
+
+export function getSavedLanguage(): AppLanguage {
+  if (typeof window === 'undefined') return 'zh';
+  const raw = localStorage.getItem(LANG_STORAGE_KEY);
+  return raw === 'en' ? 'en' : 'zh';
+}
+
+export function setSavedLanguage(lang: AppLanguage): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(LANG_STORAGE_KEY, lang);
+  document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+  window.dispatchEvent(new CustomEvent<AppLanguage>('ms-todo-lang-change', { detail: lang }));
+}
+
+export function useAppLanguage(): [AppLanguage, (lang: AppLanguage) => void] {
+  const [lang, setLangState] = useState<AppLanguage>(() => getSavedLanguage());
+
+  useEffect(() => {
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    const handler = (e: Event) => {
+      const next = (e as CustomEvent<AppLanguage>).detail;
+      if (next === 'zh' || next === 'en') {
+        setLangState(next);
+      }
+    };
+    window.addEventListener('ms-todo-lang-change', handler);
+    return () => window.removeEventListener('ms-todo-lang-change', handler);
+  }, [lang]);
+
+  const update = (next: AppLanguage) => {
+    setLangState(next);
+    setSavedLanguage(next);
+  };
+
+  return [lang, update];
+}
+
+const DICT = {
+  zh: {
+    appTitle: 'To Do 待办事项',
+    appSubtitle: '多用户 · Windows & iOS 全平台实时云同步',
+    tabLogin: '登录账号',
+    tabRegister: '注册新用户',
+    usernameLabel: '用户名（或邮箱）',
+    usernamePlaceholder: '例如 alice 或 alice@example.com',
+    displayNameLabel: '昵称（可选）',
+    displayNamePlaceholder: '显示在侧边栏的名称',
+    passwordLabel: '密码',
+    passwordPlaceholderLogin: '请输入密码',
+    passwordPlaceholderRegister: '至少 6 位密码',
+    inviteCodeLabel: '注册邀请码',
+    inviteCodePlaceholder: '请输入管理员提供的邀请码',
+    btnLogin: '登录',
+    btnRegister: '注册并进入',
+    savedAccountsTitle: '快速切换已登录账号',
+    authFailed: '操作失败，请稍后重试',
+
+    smartMyDay: '我的一天',
+    smartImportant: '重要',
+    smartPlanned: '计划内',
+    smartTasks: '任务',
+    searchPlaceholder: '搜索任务',
+    newListPlaceholder: '新建分组',
+    settingsBtn: '账号与设置',
+    logoutTooltip: '退出登录',
+    syncNowTooltip: '立即同步 (Ctrl+R)',
+    syncing: '正在同步…',
+    syncError: '同步失败',
+    synced: '已同步',
+    localOfflineMode: '纯本地离线版',
+    localOfflineSubtitle: '所有数据与附件均保存在本机，无需联网',
+
+    renameGroup: '重命名',
+    deleteGroup: '删除分组',
+    save: '保存',
+    cancel: '取消',
+    completedSection: '已完成',
+    addTaskPlaceholder: '添加任务（支持输入 tomorrow 2PM / 12/17 / 5天后 / 30分钟后 自动识别）',
+    emptyTitle: '还没有任务',
+    emptyDesc: '在底部输入框添加任务，支持输入日期与时间自动设提醒',
+    nlpDetectedDue: '截止',
+    nlpDetectedRemind: '提醒',
+    nlpIgnoreTitle: '忽略自动识别，不自动设置日期与提醒',
+
+    detailTitle: '任务详情',
+    detailDone: '完成',
+    detailSaveCloseTooltip: '保存修改并关闭',
+    detailCloseTooltip: '关闭',
+    detailAddStepPlaceholder: '添加步骤',
+    detailStepDeleteTooltip: '删除此步骤',
+    detailStepEmptyHint: '清空内容自动删除',
+    detailInMyDay: '已添加到「我的一天」',
+    detailAddMyDay: '添加到「我的一天」',
+    detailRemindLabel: '提醒我（系统推送通知）',
+    detailRemindDesktopReady: 'Windows 原生通知已就绪',
+    detailEnableNotifBtn: '开启通知权限',
+    detailPreset3h: '3 小时后',
+    detailPresetTomorrow9: '明天 09:00',
+    detailPresetNextWeek9: '下周 09:00',
+    detailPresetClearRemind: '清除提醒',
+    detailDueLabel: '截止日期（设为今天自动加入「我的一天」）',
+    detailPresetToday: '今天',
+    detailPresetTomorrow: '明天',
+    detailPresetNextWeek: '下周',
+    detailPresetClear: '清除',
+    detailNotesPlaceholder: '添加备注…（可直接 Ctrl+V 粘贴截图或文件）',
+    detailPasteHintCloud: '支持 Ctrl+V 粘贴截图或上传任意文件（多端同步）',
+    detailPasteHintLocal: '支持 Ctrl+V 粘贴截图或添加本地文件（保存在本机）',
+    detailAddFileBtn: '添加文件',
+    detailSaveChanges: '保存修改',
+    detailDeleteAttachment: '删除附件',
+
+    settingsTitle: '账号与系统设置',
+    settingsLanguage: '界面语言 / Language',
+    settingsAccountSection: '当前账号与切换',
+    settingsBackendMode: '后端模式：',
+    settingsBackendCloudflare: 'Cloudflare Workers + D1 版',
+    settingsBackendSelfHosted: '自有服务器版（Node 22 + SQLite）',
+    settingsBackendLocal: '纯本地离线版（本机存储）',
+    settingsBackendConnected: '已连接服务端',
+    settingsMaxAttachment: '单附件上限',
+    settingsSwitchAccount: '切换账号 / 登录其他账号',
+    settingsSwitchTo: '切换',
+    settingsOtherSavedAccounts: '本机已保存的其他账号：',
+    settingsDesktopStickTitle: '桌面贴纸模式（Windows 客户端）',
+    settingsDesktopStickDesc: '将 To Do 锁定在桌面壁纸上不可移动、仅可操作任务，支持透明自适应壁纸配色。快捷键：',
+    settingsEnterStick: '📌 开启桌面贴纸模式',
+    settingsExitStick: '退出桌面贴纸模式',
+    settingsStickOpacity: '贴桌透明度：',
+    settingsOpacity100: '不透明 100%',
+    settingsOpacity85: '轻透 85%',
+    settingsOpacity68: '半透 68%',
+    settingsOpacity45: '高透 45%',
+    settingsStickColor: '背景文字自适应：',
+    settingsColorAuto: '自动识别壁纸',
+    settingsColorDark: '浅色文字(深壁纸)',
+    settingsColorLight: '深色文字(浅壁纸)',
+    settingsResampleBtn: '重新识别壁纸',
+    settingsUpdaterTitle: '客户端版本与自动更新',
+    settingsCurrentVersion: '当前版本：',
+    settingsCheckUpdateBtn: '检查更新',
+    settingsCheckingUpdate: '正在检查更新…',
+    settingsUpToDate: '已是最新版本',
+    settingsUpdateFound: '发现新版本',
+    settingsInstallUpdateBtn: '立即下载并自动更新',
+    settingsUpdating: '正在下载并校验安装包…',
+    settingsNotifTitleDesktop: 'Windows 原生桌面推送提醒',
+    settingsNotifDesktopStatus: '已就绪（到期自动弹出 Windows 系统通知，不依赖浏览器）',
+    settingsTestNotifBtn: '发送测试通知',
+    settingsTestNotifSent: '已发送 Windows 测试通知，请留意屏幕右下角',
+    settingsNotifTitleBrowser: '浏览器系统推送提醒',
+    settingsNotifGranted: '已开启（到期自动弹出系统通知）',
+    settingsNotifDenied: '已被浏览器拦截（请在地址栏锁图标允许通知）',
+    settingsNotifUnsupported: '当前环境不支持桌面通知',
+    settingsNotifDefault: '尚未授权',
+    settingsRequestNotifBtn: '立即授权通知',
+    settingsIcloudTitle: 'iCloud 提醒事项同步（可选模块）',
+    settingsServerUrlLabel: '自定义服务器地址（同源部署保持留空）',
+    settingsServerUrlPlaceholder: '留空即可使用当前域名',
+    settingsLocalBackupTitle: '本地数据备份与还原',
+    settingsExportJsonBtn: '导出 JSON 备份',
+    settingsImportJsonBtn: '导入 JSON 备份',
+    settingsSaveBtn: '保存设置',
+    settingsCloseBtn: '关闭',
+    icloudSyncHeaderBtn: 'iCloud 同步',
+  },
+  en: {
+    appTitle: 'To Do',
+    appSubtitle: 'Multi-user · Windows & iOS Real-time Sync',
+    tabLogin: 'Sign In',
+    tabRegister: 'Register',
+    usernameLabel: 'Username (or Email)',
+    usernamePlaceholder: 'e.g. alice or alice@example.com',
+    displayNameLabel: 'Display Name (optional)',
+    displayNamePlaceholder: 'Shown in sidebar',
+    passwordLabel: 'Password',
+    passwordPlaceholderLogin: 'Enter your password',
+    passwordPlaceholderRegister: 'At least 6 characters',
+    inviteCodeLabel: 'Invite Code',
+    inviteCodePlaceholder: 'Enter invite code from admin',
+    btnLogin: 'Sign In',
+    btnRegister: 'Create Account',
+    savedAccountsTitle: 'Switch to a saved account',
+    authFailed: 'Operation failed, please try again',
+
+    smartMyDay: 'My Day',
+    smartImportant: 'Important',
+    smartPlanned: 'Planned',
+    smartTasks: 'Tasks',
+    searchPlaceholder: 'Search tasks',
+    newListPlaceholder: 'New list',
+    settingsBtn: 'Account & Settings',
+    logoutTooltip: 'Sign Out',
+    syncNowTooltip: 'Sync Now (Ctrl+R)',
+    syncing: 'Syncing…',
+    syncError: 'Sync failed',
+    synced: 'Synced',
+    localOfflineMode: 'Local Offline Edition',
+    localOfflineSubtitle: 'All tasks & attachments are stored locally on this device',
+
+    renameGroup: 'Rename',
+    deleteGroup: 'Delete List',
+    save: 'Save',
+    cancel: 'Cancel',
+    completedSection: 'Completed',
+    addTaskPlaceholder: 'Add a task (supports tomorrow 2PM / 12/17 / in 5 days)',
+    emptyTitle: 'No tasks yet',
+    emptyDesc: 'Add a task below — dates and times are detected automatically',
+    nlpDetectedDue: 'Due',
+    nlpDetectedRemind: 'Remind',
+    nlpIgnoreTitle: 'Ignore detected date & reminder',
+
+    detailTitle: 'Task Details',
+    detailDone: 'Done',
+    detailSaveCloseTooltip: 'Save changes and close',
+    detailCloseTooltip: 'Close',
+    detailAddStepPlaceholder: 'Add step',
+    detailStepDeleteTooltip: 'Delete step',
+    detailStepEmptyHint: 'Clear text to delete step',
+    detailInMyDay: 'Added to My Day',
+    detailAddMyDay: 'Add to My Day',
+    detailRemindLabel: 'Remind me (Push Notification)',
+    detailRemindDesktopReady: 'Windows Native Notifications Ready',
+    detailEnableNotifBtn: 'Allow Notifications',
+    detailPreset3h: 'In 3 hours',
+    detailPresetTomorrow9: 'Tomorrow 09:00',
+    detailPresetNextWeek9: 'Next week 09:00',
+    detailPresetClearRemind: 'Clear',
+    detailDueLabel: 'Due date (Today auto-adds to My Day)',
+    detailPresetToday: 'Today',
+    detailPresetTomorrow: 'Tomorrow',
+    detailPresetNextWeek: 'Next week',
+    detailPresetClear: 'Clear',
+    detailNotesPlaceholder: 'Add note… (Press Ctrl+V to paste screenshots or files)',
+    detailPasteHintCloud: 'Ctrl+V to paste screenshots or upload files (synced)',
+    detailPasteHintLocal: 'Ctrl+V to paste screenshots or attach files (stored locally)',
+    detailAddFileBtn: 'Add file',
+    detailSaveChanges: 'Save Changes',
+    detailDeleteAttachment: 'Delete attachment',
+
+    settingsTitle: 'Account & Settings',
+    settingsLanguage: 'Language / 界面语言',
+    settingsAccountSection: 'Account & Switching',
+    settingsBackendMode: 'Backend: ',
+    settingsBackendCloudflare: 'Cloudflare Workers + D1',
+    settingsBackendSelfHosted: 'Self-Hosted (Node 22 + SQLite)',
+    settingsBackendLocal: 'Pure Local Offline Edition',
+    settingsBackendConnected: 'Connected Server',
+    settingsMaxAttachment: 'Max attachment',
+    settingsSwitchAccount: 'Switch Account / Sign In Another',
+    settingsSwitchTo: 'Switch',
+    settingsOtherSavedAccounts: 'Saved accounts on this device:',
+    settingsDesktopStickTitle: 'Desktop Stick Mode (Windows App)',
+    settingsDesktopStickDesc: 'Pin To Do to your desktop wallpaper (non-movable, fully interactive) with adaptive wallpaper contrast. Shortcut: ',
+    settingsEnterStick: '📌 Enable Desktop Stick Mode',
+    settingsExitStick: 'Exit Desktop Stick Mode',
+    settingsStickOpacity: 'Opacity:',
+    settingsOpacity100: 'Opaque 100%',
+    settingsOpacity85: 'Frosted 85%',
+    settingsOpacity68: 'Glass 68%',
+    settingsOpacity45: 'Sheer 45%',
+    settingsStickColor: 'Wallpaper Contrast:',
+    settingsColorAuto: 'Auto-Detect Wallpaper',
+    settingsColorDark: 'Light Text (Dark BG)',
+    settingsColorLight: 'Dark Text (Light BG)',
+    settingsResampleBtn: 'Resample Wallpaper',
+    settingsUpdaterTitle: 'App Version & Auto-Update',
+    settingsCurrentVersion: 'Current version: ',
+    settingsCheckUpdateBtn: 'Check for Updates',
+    settingsCheckingUpdate: 'Checking…',
+    settingsUpToDate: 'You are up to date',
+    settingsUpdateFound: 'New version available',
+    settingsInstallUpdateBtn: 'Download & Auto-Update Now',
+    settingsUpdating: 'Downloading & verifying installer…',
+    settingsNotifTitleDesktop: 'Windows Native Push Notifications',
+    settingsNotifDesktopStatus: 'Ready (uses native Windows Toast notifications, no browser required)',
+    settingsTestNotifBtn: 'Send Test Notification',
+    settingsTestNotifSent: 'Sent Windows test notification — check bottom-right corner',
+    settingsNotifTitleBrowser: 'Browser Push Notifications',
+    settingsNotifGranted: 'Enabled (system notification pops when due)',
+    settingsNotifDenied: 'Blocked by browser (allow in address bar site settings)',
+    settingsNotifUnsupported: 'Not supported in this environment',
+    settingsNotifDefault: 'Not yet authorized',
+    settingsRequestNotifBtn: 'Allow Notifications',
+    settingsIcloudTitle: 'iCloud Reminders Sync (Optional)',
+    settingsServerUrlLabel: 'Custom Server URL (leave empty for same-origin)',
+    settingsServerUrlPlaceholder: 'Leave blank to use current host',
+    settingsLocalBackupTitle: 'Local Backup & Restore',
+    settingsExportJsonBtn: 'Export JSON Backup',
+    settingsImportJsonBtn: 'Import JSON Backup',
+    settingsSaveBtn: 'Save Settings',
+    settingsCloseBtn: 'Close',
+    icloudSyncHeaderBtn: 'iCloud Sync',
+  },
+} as const;
+
+export type TranslationKey = keyof (typeof DICT)['zh'];
+
+export function translate(lang: AppLanguage, key: TranslationKey): string {
+  return DICT[lang][key] ?? DICT.zh[key];
+}
