@@ -1,15 +1,15 @@
 {
-  "version": "1.2.1",
-  "releaseUrl": "https://github.com/BookerChenhi/ms-todo-clone/releases/tag/v1.2.1",
-  "notes": "修复设置界面桌面贴纸/透明度/壁纸配色无效、Windows 原生通知失败与自动检查更新失败三大问题（Tauri v2 远程源 ACL 权限 + 3 层原生通知链路 + Cloudflare/GitHub 双源更新检查与系统根证书/代理适配）。",
+  "version": "1.2.2",
+  "releaseUrl": "https://github.com/BookerChenhi/ms-todo-clone/releases/tag/v1.2.2",
+  "notes": "1. 修复贴桌模式下按 Win+D 或点击右下角显示桌面时 To Do 被隐藏且找不回来的问题（Win32 SetWinEventHook + Z-Order 精准守护，兼容 Win10/Win11 23H2/24H2）；2. 任务列表自动按截止时间由早到晚排序。",
   "cloudSetup": {
-    "name": "ToDo-1.2.1-x64-Setup.exe",
-    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-1.2.1-x64-Setup.exe",
-    "sha256": "52e5610933ca2f936fb56bb77dbfb76a59eb7ccfac3f5fa748d1e8a4f08c4b19"
+    "name": "ToDo-1.2.2-x64-Setup.exe",
+    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-1.2.2-x64-Setup.exe",
+    "sha256": "36121c20811fb3e673f6552aa360e2822b608df28dd4772c8e3989ed198e2336"
   },
   "localSetup": {
-    "name": "ToDo-Local-1.2.1-x64-Setup.exe",
-    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.2.1-x64-Setup.exe",
-    "sha256": "cc2c399452419aa8be8489bfc88e303962fbb235261fc80d87b1190f94c47947"
+    "name": "ToDo-Local-1.2.2-x64-Setup.exe",
+    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.2.2-x64-Setup.exe",
+    "sha256": "4800b238bf7610b0cdd0e26c8ee7775b966898fd2032544a17a77ba1216d244a"
   }
 }

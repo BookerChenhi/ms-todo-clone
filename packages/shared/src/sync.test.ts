@@ -9,6 +9,7 @@ import {
   mergeAppleReminderIntoTask,
   mergeTasksLww,
   parseNaturalTaskInput,
+  sortTasksByDueTime,
   splitTextWithHashtags,
   taskHasHashtag,
   type Task,
@@ -234,6 +235,52 @@ describe('@todo/shared sync, NLP & My Day rules', () => {
       { text: '联系客户 ', isTag: false },
       { text: '#项目A', isTag: true, tag: '#项目A' },
       { text: ' 确认报价', isTag: false },
+    ]);
+  });
+
+  it('sorts tasks automatically by due time from earliest to latest with undated tasks last', () => {
+    const mk = (id: string, overrides: Partial<Task>): Task => ({
+      ...baseTask,
+      id,
+      dueDate: null,
+      reminderAt: null,
+      sortOrder: 0,
+      ...overrides,
+    });
+
+    const input: Task[] = [
+      mk('no-due-b', { sortOrder: 2 }),
+      mk('future', { dueDate: '2026-12-30', reminderAt: null }),
+      mk('today-all-day', { dueDate: '2026-12-28', reminderAt: null }),
+      mk('today-1715', {
+        dueDate: '2026-12-28',
+        reminderAt: new Date(2026, 11, 28, 17, 15, 0).toISOString(),
+      }),
+      mk('overdue', {
+        dueDate: '2026-12-26',
+        reminderAt: new Date(2026, 11, 26, 10, 0, 0).toISOString(),
+      }),
+      mk('today-0900', {
+        dueDate: '2026-12-28',
+        reminderAt: new Date(2026, 11, 28, 9, 0, 0).toISOString(),
+      }),
+      mk('reminder-only-midday', {
+        dueDate: null,
+        reminderAt: new Date(2026, 11, 28, 12, 30, 0).toISOString(),
+      }),
+      mk('no-due-a', { sortOrder: 1 }),
+    ];
+
+    const sortedIds = sortTasksByDueTime(input).map((t) => t.id);
+    expect(sortedIds).toEqual([
+      'overdue',
+      'today-0900',
+      'reminder-only-midday',
+      'today-1715',
+      'today-all-day',
+      'future',
+      'no-due-a',
+      'no-due-b',
     ]);
   });
 });

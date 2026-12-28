@@ -47,6 +47,7 @@ import {
   getLocalTodayIsoDate,
   normalizeTag,
   parseNaturalTaskInput,
+  sortTasksByDueTime,
   splitTextWithHashtags,
   taskHasHashtag,
   type ServerCapabilities,
@@ -509,7 +510,7 @@ function TodoWorkspace({
 
   const visibleTasks = useMemo(() => {
     const trimmedQuery = searchQuery.trim().toLowerCase();
-    return allTasks.filter((task) => {
+    const filtered = allTasks.filter((task) => {
       if (trimmedQuery) {
         const hay = `${task.title} ${task.notes}`.toLowerCase();
         if (!hay.includes(trimmedQuery)) return false;
@@ -532,6 +533,7 @@ function TodoWorkspace({
           return true;
       }
     });
+    return sortTasksByDueTime(filtered);
   }, [allTasks, activeView, searchQuery, today]);
 
   const activeTasks = useMemo(() => visibleTasks.filter((t) => !t.isCompleted), [visibleTasks]);
@@ -2064,7 +2066,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.1'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.2'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>

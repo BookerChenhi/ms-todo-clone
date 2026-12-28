@@ -1,4 +1,5 @@
 mod config;
+mod desktop_pin;
 mod hotkey;
 mod notify;
 mod stick_style;
@@ -6,6 +7,7 @@ mod updater;
 mod wallpaper;
 
 use config::{load_config, save_config, AdaptiveColorMode, DesktopConfig, WindowBounds};
+use desktop_pin::{release_stick_window, start_show_desktop_guard, sync_stick_window_z_order};
 use notify::send_windows_toast;
 use serde::Serialize;
 use std::sync::Mutex;
@@ -97,6 +99,32 @@ fn broadcast_state_to_webview(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn main_window_raw_hwnd(window: &tauri::WebviewWindow) -> isize {
+    window.hwnd().map(|h| h.0 as isize).unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn main_window_raw_hwnd(_window: &tauri::WebviewWindow) -> isize {
+    0
+}
+
+fn sync_stick_z_for_app(app: &AppHandle) {
+    let is_stick = app
+        .state::<DesktopState>()
+        .config
+        .lock()
+        .map(|c| c.stick_mode)
+        .unwrap_or(false);
+    if !is_stick {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let hwnd = main_window_raw_hwnd(&window);
+        sync_stick_window_z_order(hwnd);
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let is_stick = app
@@ -108,7 +136,9 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         if is_stick {
-            let _ = window.set_always_on_bottom(true);
+            let _ = window.set_always_on_bottom(false);
+            let hwnd = main_window_raw_hwnd(&window);
+            sync_stick_window_z_order(hwnd);
         } else {
             let _ = window.set_focus();
         }
@@ -216,14 +246,20 @@ fn apply_desktop_mode(app: &AppHandle, restore_saved_bounds: bool) {
             }
 
             let _ = window.unminimize();
+            let _ = window.set_always_on_bottom(false);
+            let _ = window.set_minimizable(false);
             let _ = window.set_decorations(false);
             let _ = window.set_resizable(false);
             let _ = window.set_shadow(false);
             let _ = window.set_skip_taskbar(true);
-            let _ = window.set_always_on_bottom(true);
             let _ = window.show();
+            let hwnd = main_window_raw_hwnd(&window);
+            sync_stick_window_z_order(hwnd);
         } else {
+            let hwnd = main_window_raw_hwnd(&window);
+            release_stick_window(hwnd);
             let _ = window.set_always_on_bottom(false);
+            let _ = window.set_minimizable(true);
             let _ = window.set_skip_taskbar(false);
             let _ = window.set_shadow(true);
             let _ = window.set_decorations(true);
@@ -694,6 +730,56 @@ pub fn run() {
                 apply_desktop_mode(&app_handle, true);
             }
 
+            // Real-time Win32 hook for Win+D / bottom-right "Show Desktop" / app switches (<5ms response)
+            let hook_app = app_handle.clone();
+            start_show_desktop_guard(move |is_shell_or_minimize| {
+                let is_stick = hook_app
+                    .state::<DesktopState>()
+                    .config
+                    .lock()
+                    .map(|c| c.stick_mode)
+                    .unwrap_or(false);
+                if !is_stick {
+                    return;
+                }
+                let h1 = hook_app.clone();
+                let _ = hook_app.run_on_main_thread(move || {
+                    sync_stick_z_for_app(&h1);
+                });
+                if is_shell_or_minimize {
+                    // Follow-up passes to outlast Windows 11 Show Desktop / Win+D animation frames
+                    let h2 = hook_app.clone();
+                    std::thread::spawn(move || {
+                        for delay_ms in [70u64, 180u64] {
+                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            let h = h2.clone();
+                            let _ = h2.run_on_main_thread(move || {
+                                sync_stick_z_for_app(&h);
+                            });
+                        }
+                    });
+                }
+            });
+
+            // Lightweight 300ms Stick Mode visibility safety guard (recovers even if Win11 24H2 skips WinEvent)
+            let guard_app = app_handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let is_stick = guard_app
+                    .state::<DesktopState>()
+                    .config
+                    .lock()
+                    .map(|c| c.stick_mode)
+                    .unwrap_or(false);
+                if !is_stick {
+                    continue;
+                }
+                let h = guard_app.clone();
+                let _ = guard_app.run_on_main_thread(move || {
+                    sync_stick_z_for_app(&h);
+                });
+            });
+
             // Silent background auto-update check 6 seconds after launch
             let update_app = app_handle.clone();
             std::thread::spawn(move || {
@@ -753,16 +839,7 @@ pub fn run() {
                 let _ = window.hide();
             }
             WindowEvent::Focused(true) => {
-                let is_stick = window
-                    .app_handle()
-                    .state::<DesktopState>()
-                    .config
-                    .lock()
-                    .map(|c| c.stick_mode)
-                    .unwrap_or(false);
-                if is_stick {
-                    let _ = window.set_always_on_bottom(true);
-                }
+                sync_stick_z_for_app(window.app_handle());
             }
             _ => {}
         })

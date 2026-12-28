@@ -1,6 +1,6 @@
 [package]
 name = "ms-todo-clone-desktop"
-version = "1.2.1"
+version = "1.2.2"
 description = "Windows desktop client mimicking Microsoft To Do with Desktop Stick mode, native notifications, and auto-updater"
 edition = "2021"
 
@@ -29,6 +29,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Registry",
+    "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
