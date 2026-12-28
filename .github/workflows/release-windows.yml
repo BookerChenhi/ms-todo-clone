@@ -33,30 +33,19 @@ jobs:
           SETUP="releases/windows/ToDo-${VER}-x64-Setup.exe"
           PORTABLE="releases/windows/ToDo-${VER}-Portable-x64.exe"
           SUMS="releases/windows/SHA256SUMS.txt"
+          NOTES_FILE="releases/windows/RELEASE_NOTES.md"
 
           if [[ ! -f "$SETUP" || ! -f "$PORTABLE" ]]; then
-            echo "No prebuilt EXEs found for ${TAG}, skipping quick publish."
+            echo "No prebuilt EXEs found for ${TAG}."
             exit 1
           fi
-
-          NOTES="## Windows 桌面客户端 ${TAG}
-
-### 新增亮点
-- **📌 桌面贴纸模式（锁定到桌面背景）**：按全局快捷键 \`Ctrl+Alt+D\` 或右键托盘图标一键切换；无标题栏、无边框、始终置底，**主体锁定不可拖动/缩放，仅可正常操作任务**，并自动记忆贴桌坐标与尺寸。
-- **🎨 4 档透明 / 不透明贴桌**：不透明（100%）、轻透磨砂（85%）、半透明贴纸（68%，推荐）、极简高透（45%）。
-- **🌈 自适应桌面壁纸颜色**：原生采样窗口正后方 Windows 壁纸像素与纯色桌面，自动切换高对比度深/浅文字、阴影与磨砂底色，防止透明模式下与壁纸融色看不清字；支持幻灯片壁纸自动适配与手动切换。
-- **🔄 兼容双后端**：既支持 Cloudflare Workers+D1，也支持自有 Ubuntu 24.04 服务器（详见仓库 \`docs/\` 教程）。
-
-### 文件说明
-- **推荐下载**：\`ToDo-${VER}-x64-Setup.exe\`（标准 Windows 安装包，自动创建开始菜单与桌面快捷方式）
-- **免安装便携版**：\`ToDo-${VER}-Portable-x64.exe\`（双击即用）"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$SETUP" "$PORTABLE" "$SUMS" --clobber
           else
             gh release create "$TAG" "$SETUP" "$PORTABLE" "$SUMS" \
               --title "Windows 桌面客户端 ${TAG}（桌面贴纸模式 & 壁纸自适应配色）" \
-              --notes "$NOTES"
+              --notes-file "$NOTES_FILE"
           fi
 
   build-custom-windows-exe:
