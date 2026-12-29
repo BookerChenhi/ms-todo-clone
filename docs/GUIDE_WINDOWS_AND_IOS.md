@@ -4,15 +4,15 @@
 
 ## 一、Windows 桌面客户端（`.exe`，支持桌面贴纸模式）
 
-### 1. 下载与安装（v1.2.2，内置自动检查更新与防 Win+D 隐藏）
+### 1. 下载与安装（v1.2.3，闹钟级强提醒弹窗 + 防 Win+D 隐藏 + 自动更新）
 直接从本 GitHub 仓库下载（无需配置开发环境）：
 
 - **方式 A（推荐，GitHub Releases 页面）**：打开仓库右侧 **Releases** 下载最新版本；
 - **方式 B（直接下载仓库内置包）**：
-  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.2.2-x64-Setup.exe`](../releases/windows/ToDo-1.2.2-x64-Setup.exe)
-  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.2.2-Portable-x64.exe`](../releases/windows/ToDo-1.2.2-Portable-x64.exe)
-  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.2.2-x64-Setup.exe`](../releases/windows/ToDo-Local-1.2.2-x64-Setup.exe)
-  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.2.2-Portable-x64.exe`](../releases/windows/ToDo-Local-1.2.2-Portable-x64.exe)
+  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.2.3-x64-Setup.exe`](../releases/windows/ToDo-1.2.3-x64-Setup.exe)
+  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.2.3-Portable-x64.exe`](../releases/windows/ToDo-1.2.3-Portable-x64.exe)
+  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.2.3-x64-Setup.exe`](../releases/windows/ToDo-Local-1.2.3-x64-Setup.exe)
+  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.2.3-Portable-x64.exe`](../releases/windows/ToDo-Local-1.2.3-Portable-x64.exe)
   - 校验码见 [`releases/windows/SHA256SUMS.txt`](../releases/windows/SHA256SUMS.txt)。
 
 > **内置自动更新**：客户端启动后会自动静默检查 GitHub Releases 最新版本；有新版本时会弹出 Windows 原生通知，你可以在左下角 **「账号与设置」** 或右键系统托盘菜单中一键下载、自动 SHA-256 校验并启动安装程序完成升级。

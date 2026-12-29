@@ -2066,7 +2066,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.2'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.3'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>

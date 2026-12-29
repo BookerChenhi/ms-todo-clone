@@ -1,6 +1,6 @@
 [package]
 name = "ms-todo-clone-desktop"
-version = "1.2.2"
+version = "1.2.3"
 description = "Windows desktop client mimicking Microsoft To Do with Desktop Stick mode, native notifications, and auto-updater"
 edition = "2021"
 
@@ -24,7 +24,10 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "native-
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-winrt-notification = "0.5"
+windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

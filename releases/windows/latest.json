@@ -1,15 +1,15 @@
 {
-  "version": "1.2.2",
-  "releaseUrl": "https://github.com/BookerChenhi/ms-todo-clone/releases/tag/v1.2.2",
-  "notes": "1. 修复贴桌模式下按 Win+D 或点击右下角显示桌面时 To Do 被隐藏且找不回来的问题（Win32 SetWinEventHook + Z-Order 精准守护，兼容 Win10/Win11 23H2/24H2）；2. 任务列表自动按截止时间由早到晚排序。",
+  "version": "1.2.3",
+  "releaseUrl": "https://github.com/BookerChenhi/ms-todo-clone/releases/tag/v1.2.3",
+  "notes": "升级至 Windows 10/11 最高等级闹钟强提醒弹窗（scenario=alarm + 系统稍后提醒/知道了按钮 + Priority::High + SetSuppressPopup(false) + 注册表 ShowBanner/AllowUrgentNotifications/Rank=0 + 原生 Win32 置顶右下角兜底浮窗），彻底解决提醒只进通知中心不弹右下角横幅的问题。",
   "cloudSetup": {
-    "name": "ToDo-1.2.2-x64-Setup.exe",
-    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-1.2.2-x64-Setup.exe",
-    "sha256": "36121c20811fb3e673f6552aa360e2822b608df28dd4772c8e3989ed198e2336"
+    "name": "ToDo-1.2.3-x64-Setup.exe",
+    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-1.2.3-x64-Setup.exe",
+    "sha256": "4487653470924fc73c4e091a206545c033d7e0f5c1d2895828c070feaf0f35c6"
   },
   "localSetup": {
-    "name": "ToDo-Local-1.2.2-x64-Setup.exe",
-    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.2.2-x64-Setup.exe",
-    "sha256": "4800b238bf7610b0cdd0e26c8ee7775b966898fd2032544a17a77ba1216d244a"
+    "name": "ToDo-Local-1.2.3-x64-Setup.exe",
+    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.2.3-x64-Setup.exe",
+    "sha256": "da747615f39a3cda09796b3612731433034ac69d49a342c652dd63d86628818c"
   }
 }
