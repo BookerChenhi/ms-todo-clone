@@ -61,9 +61,12 @@ import {
   type AiAudioClip,
   type AiConversationRecord,
   type AiMessageRecord,
+  type AiSearchProvider,
   type AiSettings,
+  type AiVoiceProvider,
   type AiWebSearchMode,
   type AiWorkspaceContext,
+  type DeepgramLanguageOption,
   type ServerCapabilities,
   type SmartListKey,
   type Task,
@@ -79,6 +82,8 @@ import {
   saveAiSettings,
   sendAiWorkspaceMessage,
   testAiConnection,
+  testDeepgramConnection,
+  testTavilyConnection,
   transcribeAudioWithAi,
 } from './ai/aiClient';
 import {
@@ -333,6 +338,16 @@ function TodoWorkspace({
   const [activeConversationId, setActiveConversationId] = useState<string>('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiTestState, setAiTestState] = useState<{
+    busy: boolean;
+    ok?: boolean;
+    message: string | null;
+  }>({ busy: false, message: null });
+  const [tavilyTestState, setTavilyTestState] = useState<{
+    busy: boolean;
+    ok?: boolean;
+    message: string | null;
+  }>({ busy: false, message: null });
+  const [deepgramTestState, setDeepgramTestState] = useState<{
     busy: boolean;
     ok?: boolean;
     message: string | null;
@@ -1088,7 +1103,7 @@ function TodoWorkspace({
     ]);
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '1.3.0',
+      version: '1.3.1',
       groups: groupsData,
       lists: listsData,
       tasks: tasksData,
@@ -1227,12 +1242,25 @@ function TodoWorkspace({
     [aiSettings, serverCapabilities.features.aiServerDefault],
   );
 
+  const serverAiDefaults = useMemo(
+    () => ({
+      aiServerDefault: Boolean(serverCapabilities.features.aiServerDefault),
+      tavilyServerDefault: Boolean(serverCapabilities.features.tavilyServerDefault),
+      deepgramServerDefault: Boolean(serverCapabilities.features.deepgramServerDefault),
+    }),
+    [
+      serverCapabilities.features.aiServerDefault,
+      serverCapabilities.features.tavilyServerDefault,
+      serverCapabilities.features.deepgramServerDefault,
+    ],
+  );
+
   async function handleTestAiConnection() {
     setAiTestState({ busy: true, message: null });
     const res = await testAiConnection(
       aiSettings,
       session.token,
-      Boolean(serverCapabilities.features.aiServerDefault),
+      serverAiDefaults.aiServerDefault,
     );
     setAiTestState({
       busy: false,
@@ -1242,6 +1270,34 @@ function TodoWorkspace({
           ? `Connected (${res.latencyMs}ms): ${res.message}`
           : `连接成功（${res.latencyMs}ms）：${res.message}`
         : `${lang === 'en' ? 'Failed' : '连接失败'} (${res.latencyMs}ms): ${res.message}`,
+    });
+  }
+
+  async function handleTestTavily() {
+    setTavilyTestState({ busy: true, message: null });
+    const res = await testTavilyConnection(aiSettings, session.token, serverAiDefaults);
+    setTavilyTestState({
+      busy: false,
+      ok: res.ok,
+      message: res.ok
+        ? lang === 'en'
+          ? `Tavily OK (${res.latencyMs}ms)`
+          : `Tavily 正常（${res.latencyMs}ms）：${res.message}`
+        : `${lang === 'en' ? 'Tavily Failed' : 'Tavily 失败'} (${res.latencyMs}ms): ${res.message}`,
+    });
+  }
+
+  async function handleTestDeepgram() {
+    setDeepgramTestState({ busy: true, message: null });
+    const res = await testDeepgramConnection(aiSettings, session.token, serverAiDefaults);
+    setDeepgramTestState({
+      busy: false,
+      ok: res.ok,
+      message: res.ok
+        ? lang === 'en'
+          ? `Deepgram OK (${res.latencyMs}ms)`
+          : `Deepgram 正常（${res.latencyMs}ms）：${res.message}`
+        : `${lang === 'en' ? 'Deepgram Failed' : 'Deepgram 失败'} (${res.latencyMs}ms): ${res.message}`,
     });
   }
 
@@ -1878,13 +1934,14 @@ function TodoWorkspace({
   }
 
   async function handleTranscribeAudioToText(clip: AiAudioClip): Promise<string> {
-    return await transcribeAudioWithAi(
+    const res = await transcribeAudioWithAi(
       aiSettings,
       clip,
       lang,
       session.token,
-      Boolean(serverCapabilities.features.aiServerDefault),
+      serverAiDefaults,
     );
+    return res.text;
   }
 
   async function handleSendAiMessage(
@@ -1936,15 +1993,16 @@ function TodoWorkspace({
         images,
         buildAiWorkspaceContext(),
         session.token,
-        Boolean(serverCapabilities.features.aiServerDefault),
+        serverAiDefaults,
         { audio, webSearch: useWebSearch },
       );
 
-      // If recording was transcribed via /audio/transcriptions, append transcript onto the saved user bubble for clarity
+      // If recording was transcribed (via Deepgram or /audio/transcriptions), append transcript onto user bubble
       if (parsed.transcribedText) {
+        const badge = parsed.voiceProviderUsed === 'deepgram' ? '🎙 Deepgram' : '🎙';
         const merged = text
-          ? `${text}\n🎙 ${parsed.transcribedText}`
-          : `🎙 ${parsed.transcribedText}`;
+          ? `${text}\n${badge}: ${parsed.transcribedText}`
+          : `${badge}: ${parsed.transcribedText}`;
         await db.aiMessages.update(userMsg.id, { content: merged });
       }
 
@@ -1977,6 +2035,11 @@ function TodoWorkspace({
         role: 'assistant',
         content: parsed.reply,
         webSearchUsed: useWebSearch || undefined,
+        searchProviderLabel: parsed.searchProviderLabel,
+        searchSources:
+          parsed.searchSources && parsed.searchSources.length > 0
+            ? parsed.searchSources
+            : undefined,
         actions: actionRecords.length > 0 ? actionRecords : undefined,
         createdAt: new Date().toISOString(),
       };
@@ -3097,31 +3160,187 @@ function TodoWorkspace({
                   }
                 />
 
-                {/* 联网搜索 + 录音/语音接口配置 */}
+                <div>
+                  <Label htmlFor="input-ai-extra-json" size="small">
+                    {lang === 'en' ? 'Extra LLM Request JSON (Optional)' : '通用大模型扩展参数 JSON（可选）'}
+                  </Label>
+                  <Input
+                    id="input-ai-extra-json"
+                    size="small"
+                    autoComplete="off"
+                    placeholder='{"thinking": {"type": "enabled"}}'
+                    value={aiSettings.extraBodyJson}
+                    onChange={(_, data) => updateAiSettings({ extraBodyJson: data.value })}
+                    style={{ width: '100%', marginTop: 2 }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Button
+                    id="btn-test-ai-connection"
+                    size="small"
+                    appearance="secondary"
+                    disabled={aiTestState.busy}
+                    onClick={() => void handleTestAiConnection()}
+                  >
+                    {aiTestState.busy
+                      ? lang === 'en'
+                        ? 'Testing LLM...'
+                        : '测试大模型中...'
+                      : lang === 'en'
+                        ? 'Test LLM Connection'
+                        : '测试大模型连接'}
+                  </Button>
+                  {aiTestState.message && (
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: aiTestState.ok ? '#107c10' : '#a4262c',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {aiTestState.message}
+                    </span>
+                  )}
+                </div>
+
+                {/* ② 联网搜索入口：默认 Tavily，兼容通用大模型内置搜索 */}
                 <div
+                  id="settings-ai-search-section"
                   style={{
                     borderTop: '1px dashed #d3dff2',
-                    paddingTop: 8,
+                    paddingTop: 10,
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 8,
                   }}
                 >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <Label size="small">
+                      {lang === 'en' ? '🌐 Web Search Engine (Default: Tavily)' : '🌐 联网搜索接口（默认 Tavily，兼容通用接口）'}
+                    </Label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Button
+                        size="small"
+                        appearance={(aiSettings.searchProvider ?? 'tavily') === 'tavily' ? 'primary' : 'secondary'}
+                        onClick={() => updateAiSettings({ searchProvider: 'tavily' as AiSearchProvider })}
+                      >
+                        Tavily（默认）
+                      </Button>
+                      <Button
+                        size="small"
+                        appearance={aiSettings.searchProvider === 'llm_builtin' ? 'primary' : 'secondary'}
+                        onClick={() => updateAiSettings({ searchProvider: 'llm_builtin' as AiSearchProvider })}
+                      >
+                        {lang === 'en' ? 'Generic LLM' : '通用模型联网'}
+                      </Button>
+                    </div>
+                  </div>
+
                   <Switch
                     id="switch-ai-web-search"
                     checked={aiSettings.webSearchEnabled}
                     onChange={(_, data) => updateAiSettings({ webSearchEnabled: data.checked })}
                     label={
                       lang === 'en'
-                        ? '🌐 Enable Web Search by default in AI chat'
-                        : '🌐 默认开启 API 联网搜索（也可在聊天面板顶部随时开关）'
+                        ? 'Enable Web Search by default (can also toggle in chat header)'
+                        : '默认开启联网搜索（也可在聊天面板顶部随时一键开关）'
                     }
                   />
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {(aiSettings.searchProvider ?? 'tavily') === 'tavily' ? (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <div>
+                          <Label htmlFor="input-tavily-key" size="small">
+                            Tavily API Key
+                            {serverAiDefaults.tavilyServerDefault
+                              ? lang === 'en'
+                                ? ' (Server default active)'
+                                : '（留空使用服务端默认）'
+                              : ''}
+                          </Label>
+                          <Input
+                            id="input-tavily-key"
+                            size="small"
+                            type="password"
+                            autoComplete="off"
+                            placeholder="tvly-..."
+                            value={aiSettings.tavilyApiKey}
+                            onChange={(_, data) => updateAiSettings({ tavilyApiKey: data.value })}
+                            style={{ width: '100%', marginTop: 2 }}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="input-tavily-url" size="small">
+                            Tavily Base URL
+                          </Label>
+                          <Input
+                            id="input-tavily-url"
+                            size="small"
+                            autoComplete="off"
+                            placeholder="https://api.tavily.com"
+                            value={aiSettings.tavilyBaseUrl}
+                            onChange={(_, data) => updateAiSettings({ tavilyBaseUrl: data.value })}
+                            style={{ width: '100%', marginTop: 2 }}
+                          />
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <select
+                          id="select-tavily-depth"
+                          className="recurrence-freq-select"
+                          value={aiSettings.tavilySearchDepth}
+                          onChange={(e) =>
+                            updateAiSettings({
+                              tavilySearchDepth: e.target.value as 'basic' | 'advanced',
+                            })
+                          }
+                        >
+                          <option value="basic">
+                            {lang === 'en' ? 'Depth: Basic (Fast)' : '搜索深度：基础（快）'}
+                          </option>
+                          <option value="advanced">
+                            {lang === 'en' ? 'Depth: Advanced (Deep)' : '搜索深度：深度检索（更全）'}
+                          </option>
+                        </select>
+                        <Button
+                          id="btn-test-tavily"
+                          size="small"
+                          appearance="secondary"
+                          disabled={tavilyTestState.busy}
+                          onClick={() => void handleTestTavily()}
+                        >
+                          {tavilyTestState.busy
+                            ? lang === 'en'
+                              ? 'Testing...'
+                              : '测试中...'
+                            : lang === 'en'
+                              ? 'Test Tavily'
+                              : '测试 Tavily 搜索'}
+                        </Button>
+                        {tavilyTestState.message && (
+                          <span
+                            style={{
+                              fontSize: 12,
+                              color: tavilyTestState.ok ? '#107c10' : '#a4262c',
+                              wordBreak: 'break-word',
+                            }}
+                          >
+                            {tavilyTestState.message}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#605e5c' }}>
+                        {lang === 'en'
+                          ? 'If Tavily Key is empty or unreachable, automatically falls back to generic LLM built-in search.'
+                          : '说明：Tavily 搜索结果将自动注入通用大模型并附带参考来源链接；未填 Key 或异常时自动回退通用模型联网。'}
+                      </div>
+                    </>
+                  ) : (
                     <div>
                       <Label size="small">
-                        {lang === 'en' ? 'Web Search Protocol' : '联网搜索参数协议'}
+                        {lang === 'en' ? 'Generic LLM Web Search Protocol' : '通用大模型联网参数协议'}
                       </Label>
                       <select
                         id="select-ai-web-search-mode"
@@ -3135,100 +3354,206 @@ function TodoWorkspace({
                         <option value="auto">
                           {lang === 'en'
                             ? 'Auto (Recommended — compatible with most APIs)'
-                            : '自动兼容（推荐，适配主流厂商与中转 API）'}
+                            : '自动兼容（推荐，同时适配主流厂商与中转 API）'}
                         </option>
                         <option value="enable_search">enable_search: true（千问/豆包/DeepSeek等）</option>
                         <option value="openai_web_search">web_search_options（OpenAI 官方）</option>
                         <option value="online_suffix">模型名追加 :online（OpenRouter）</option>
                       </select>
                     </div>
-                    <div>
-                      <Label size="small">
-                        {lang === 'en' ? 'Recording Mode' : '录音输入发送方式'}
-                      </Label>
-                      <select
-                        id="select-ai-audio-mode"
-                        className="recurrence-freq-select"
-                        style={{ width: '100%', marginTop: 2 }}
-                        value={aiSettings.audioInputMode}
-                        onChange={(e) =>
-                          updateAiSettings({
-                            audioInputMode: e.target.value as 'multimodal' | 'transcribe',
-                          })
-                        }
-                      >
-                        <option value="multimodal">
-                          {lang === 'en'
-                            ? 'Direct Audio (input_audio, auto-fallback STT)'
-                            : '多模态音频直传（推荐，不支持时自动转写兜底）'}
-                        </option>
-                        <option value="transcribe">
-                          {lang === 'en'
-                            ? 'Transcribe First (/audio/transcriptions)'
-                            : '先调语音转写接口（/audio/transcriptions）'}
-                        </option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                    <div>
-                      <Label htmlFor="input-ai-transcribe-model" size="small">
-                        {lang === 'en' ? 'Transcription Model (STT)' : '语音转写模型（录音转文字）'}
-                      </Label>
-                      <Input
-                        id="input-ai-transcribe-model"
-                        size="small"
-                        autoComplete="off"
-                        placeholder="whisper-1"
-                        value={aiSettings.transcribeModel}
-                        onChange={(_, data) => updateAiSettings({ transcribeModel: data.value })}
-                        style={{ width: '100%', marginTop: 2 }}
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="input-ai-extra-json" size="small">
-                        {lang === 'en' ? 'Extra Request JSON (Optional)' : '自定义扩展参数 JSON（可选）'}
-                      </Label>
-                      <Input
-                        id="input-ai-extra-json"
-                        size="small"
-                        autoComplete="off"
-                        placeholder='{"enable_search": true}'
-                        value={aiSettings.extraBodyJson}
-                        onChange={(_, data) => updateAiSettings({ extraBodyJson: data.value })}
-                        style={{ width: '100%', marginTop: 2 }}
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <Button
-                    id="btn-test-ai-connection"
-                    size="small"
-                    appearance="secondary"
-                    disabled={aiTestState.busy}
-                    onClick={() => void handleTestAiConnection()}
-                  >
-                    {aiTestState.busy
-                      ? lang === 'en'
-                        ? 'Testing...'
-                        : '测试连接中...'
-                      : lang === 'en'
-                        ? 'Test AI Connection'
-                        : '测试 AI 连接'}
-                  </Button>
-                  {aiTestState.message && (
-                    <span
-                      style={{
-                        fontSize: 12,
-                        color: aiTestState.ok ? '#107c10' : '#a4262c',
-                        wordBreak: 'break-word',
-                      }}
-                    >
-                      {aiTestState.message}
-                    </span>
+                {/* ③ 语音模型入口：默认 Deepgram，兼容通用 OpenAI 音频/转写接口 */}
+                <div
+                  id="settings-ai-voice-section"
+                  style={{
+                    borderTop: '1px dashed #d3dff2',
+                    paddingTop: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <Label size="small">
+                      {lang === 'en' ? '🎙 Voice / STT Engine (Default: Deepgram)' : '🎙 语音模型接口（默认 Deepgram，兼容通用接口）'}
+                    </Label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Button
+                        size="small"
+                        appearance={(aiSettings.voiceProvider ?? 'deepgram') === 'deepgram' ? 'primary' : 'secondary'}
+                        onClick={() => updateAiSettings({ voiceProvider: 'deepgram' as AiVoiceProvider })}
+                      >
+                        Deepgram（默认）
+                      </Button>
+                      <Button
+                        size="small"
+                        appearance={aiSettings.voiceProvider === 'openai_compatible' ? 'primary' : 'secondary'}
+                        onClick={() =>
+                          updateAiSettings({ voiceProvider: 'openai_compatible' as AiVoiceProvider })
+                        }
+                      >
+                        {lang === 'en' ? 'Generic Audio API' : '通用语音接口'}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {(aiSettings.voiceProvider ?? 'deepgram') === 'deepgram' ? (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <div>
+                          <Label htmlFor="input-deepgram-key" size="small">
+                            Deepgram API Key
+                            {serverAiDefaults.deepgramServerDefault
+                              ? lang === 'en'
+                                ? ' (Server default active)'
+                                : '（留空使用服务端默认）'
+                              : ''}
+                          </Label>
+                          <Input
+                            id="input-deepgram-key"
+                            size="small"
+                            type="password"
+                            autoComplete="off"
+                            placeholder="Deepgram API Key..."
+                            value={aiSettings.deepgramApiKey}
+                            onChange={(_, data) => updateAiSettings({ deepgramApiKey: data.value })}
+                            style={{ width: '100%', marginTop: 2 }}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="input-deepgram-url" size="small">
+                            Deepgram Base URL
+                          </Label>
+                          <Input
+                            id="input-deepgram-url"
+                            size="small"
+                            autoComplete="off"
+                            placeholder="https://api.deepgram.com/v1"
+                            value={aiSettings.deepgramBaseUrl}
+                            onChange={(_, data) => updateAiSettings({ deepgramBaseUrl: data.value })}
+                            style={{ width: '100%', marginTop: 2 }}
+                          />
+                        </div>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <div>
+                          <Label htmlFor="input-deepgram-model" size="small">
+                            {lang === 'en' ? 'Deepgram Model' : 'Deepgram 模型'}
+                          </Label>
+                          <Input
+                            id="input-deepgram-model"
+                            size="small"
+                            autoComplete="off"
+                            placeholder="nova-2"
+                            value={aiSettings.deepgramModel}
+                            onChange={(_, data) => updateAiSettings({ deepgramModel: data.value })}
+                            style={{ width: '100%', marginTop: 2 }}
+                          />
+                        </div>
+                        <div>
+                          <Label size="small">
+                            {lang === 'en' ? 'Recognition Language' : '语音识别语言'}
+                          </Label>
+                          <select
+                            id="select-deepgram-lang"
+                            className="recurrence-freq-select"
+                            style={{ width: '100%', marginTop: 2 }}
+                            value={aiSettings.deepgramLanguage}
+                            onChange={(e) =>
+                              updateAiSettings({
+                                deepgramLanguage: e.target.value as DeepgramLanguageOption,
+                              })
+                            }
+                          >
+                            <option value="auto">
+                              {lang === 'en' ? 'Auto Detect (Recommended)' : '自动检测语种（推荐）'}
+                            </option>
+                            <option value="zh-CN">简体中文（zh-CN）</option>
+                            <option value="en">English（en）</option>
+                            <option value="multi">多语混合（multi，需 nova-3）</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <Button
+                          id="btn-test-deepgram"
+                          size="small"
+                          appearance="secondary"
+                          disabled={deepgramTestState.busy}
+                          onClick={() => void handleTestDeepgram()}
+                        >
+                          {deepgramTestState.busy
+                            ? lang === 'en'
+                              ? 'Testing...'
+                              : '测试中...'
+                            : lang === 'en'
+                              ? 'Test Deepgram'
+                              : '测试 Deepgram 语音'}
+                        </Button>
+                        {deepgramTestState.message && (
+                          <span
+                            style={{
+                              fontSize: 12,
+                              color: deepgramTestState.ok ? '#107c10' : '#a4262c',
+                              wordBreak: 'break-word',
+                            }}
+                          >
+                            {deepgramTestState.message}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#605e5c' }}>
+                        {lang === 'en'
+                          ? 'Recordings are transcribed via Deepgram first and sent to your LLM; if Deepgram Key is empty, automatically falls back to generic audio API.'
+                          : '说明：录音默认走 Deepgram 高精度识别后交给通用大模型执行待办操作；未填 Key 时自动回退通用语音接口。'}
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <div>
+                        <Label size="small">
+                          {lang === 'en' ? 'Generic Recording Mode' : '通用接口录音发送方式'}
+                        </Label>
+                        <select
+                          id="select-ai-audio-mode"
+                          className="recurrence-freq-select"
+                          style={{ width: '100%', marginTop: 2 }}
+                          value={aiSettings.audioInputMode}
+                          onChange={(e) =>
+                            updateAiSettings({
+                              audioInputMode: e.target.value as 'multimodal' | 'transcribe',
+                            })
+                          }
+                        >
+                          <option value="multimodal">
+                            {lang === 'en'
+                              ? 'Direct Audio (input_audio, auto-fallback STT)'
+                              : '多模态音频直传（不支持时自动转写兜底）'}
+                          </option>
+                          <option value="transcribe">
+                            {lang === 'en'
+                              ? 'Transcribe First (/audio/transcriptions)'
+                              : '通用语音转写接口（/audio/transcriptions）'}
+                          </option>
+                        </select>
+                      </div>
+                      <div>
+                        <Label htmlFor="input-ai-transcribe-model" size="small">
+                          {lang === 'en' ? 'Transcription Model (STT)' : '通用语音转写模型'}
+                        </Label>
+                        <Input
+                          id="input-ai-transcribe-model"
+                          size="small"
+                          autoComplete="off"
+                          placeholder="whisper-1"
+                          value={aiSettings.transcribeModel}
+                          onChange={(_, data) => updateAiSettings({ transcribeModel: data.value })}
+                          style={{ width: '100%', marginTop: 2 }}
+                        />
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
@@ -3346,7 +3671,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.0'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.1'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>

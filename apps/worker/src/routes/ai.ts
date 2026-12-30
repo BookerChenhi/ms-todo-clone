@@ -18,6 +18,7 @@ interface AiProxyRequestBody {
 }
 
 interface AiTranscribeRequestBody {
+  provider?: 'deepgram' | 'openai_compatible';
   baseUrl?: string;
   apiKey?: string;
   model?: string;
@@ -27,23 +28,29 @@ interface AiTranscribeRequestBody {
   language?: string;
 }
 
-function normalizeAiEndpoint(rawBase: string, suffix: '/chat/completions' | '/audio/transcriptions'): string | null {
-  const trimmed = rawBase.trim().replace(/\/+$/, '');
-  if (!trimmed) return null;
-  let parsed: URL;
+interface AiSearchRequestBody {
+  baseUrl?: string;
+  apiKey?: string;
+  query?: string;
+  searchDepth?: 'basic' | 'advanced';
+  maxResults?: number;
+}
+
+function isSafeHttpUrl(rawUrl: string): URL | null {
   try {
-    parsed = new URL(trimmed);
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === '169.254.169.254' || host === 'metadata.google.internal') return null;
+    return parsed;
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return null;
-  }
-  // Block link-local cloud metadata endpoints on Worker
-  const host = parsed.hostname.toLowerCase();
-  if (host === '169.254.169.254' || host === 'metadata.google.internal') {
-    return null;
-  }
+}
+
+function normalizeAiEndpoint(rawBase: string, suffix: '/chat/completions' | '/audio/transcriptions'): string | null {
+  const trimmed = rawBase.trim().replace(/\/+$/, '');
+  if (!trimmed || !isSafeHttpUrl(trimmed)) return null;
   const stripped = trimmed
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/audio\/transcriptions$/i, '');
@@ -148,12 +155,158 @@ aiRoutes.post('/chat', async (c) => {
   }
 });
 
+aiRoutes.post('/search', async (c) => {
+  const body = await c.req.json<AiSearchRequestBody>().catch(() => null);
+  const query = body?.query?.trim() || '';
+  if (!query) {
+    return c.json({ error: '缺少搜索关键词 query' }, 400);
+  }
+
+  const baseUrl = (body?.baseUrl?.trim() || c.env.TAVILY_BASE_URL?.trim() || 'https://api.tavily.com')
+    .replace(/\/+$/, '')
+    .replace(/\/search$/i, '');
+  const apiKey = (body?.apiKey?.trim() || c.env.TAVILY_API_KEY?.trim() || '').trim();
+  if (!apiKey) {
+    return c.json({ error: '请先配置 Tavily API Key（tvly-...）' }, 400);
+  }
+  if (!isSafeHttpUrl(baseUrl)) {
+    return c.json({ error: 'Tavily 接口地址无效' }, 400);
+  }
+
+  try {
+    const upstream = await fetch(`${baseUrl}/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        api_key: apiKey,
+        query,
+        search_depth: body?.searchDepth === 'advanced' ? 'advanced' : 'basic',
+        include_answer: true,
+        max_results: Math.max(1, Math.min(8, Number(body?.maxResults) || 5)),
+      }),
+    });
+
+    const text = await upstream.text();
+    const parsed = (() => {
+      try {
+        return JSON.parse(text) as {
+          answer?: string;
+          results?: Array<{ title?: string; url?: string; content?: string }>;
+          detail?: { error?: string } | string;
+          error?: string;
+        };
+      } catch {
+        return null;
+      }
+    })();
+
+    if (!upstream.ok) {
+      const errMsg =
+        (typeof parsed?.detail === 'object' ? parsed.detail?.error : parsed?.detail) ||
+        parsed?.error ||
+        text.slice(0, 220) ||
+        `HTTP ${upstream.status}`;
+      return c.json({ error: `Tavily 搜索接口返回错误 (${upstream.status}): ${errMsg}` }, 502);
+    }
+
+    const results = (parsed?.results ?? [])
+      .filter((r) => Boolean(r?.title && r?.url))
+      .map((r) => ({
+        title: String(r.title),
+        url: String(r.url),
+        content: String(r.content ?? ''),
+      }));
+
+    return c.json(
+      {
+        provider: 'tavily',
+        answer: typeof parsed?.answer === 'string' ? parsed.answer : undefined,
+        results,
+      },
+      200,
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Tavily 网络请求失败';
+    return c.json({ error: `无法连接 Tavily 搜索服务: ${message}` }, 502);
+  }
+});
+
 aiRoutes.post('/transcribe', async (c) => {
   const body = await c.req.json<AiTranscribeRequestBody>().catch(() => null);
   if (!body?.audioBase64) {
     return c.json({ error: '缺少音频数据 audioBase64' }, 400);
   }
 
+  const provider = body.provider === 'deepgram' ? 'deepgram' : 'openai_compatible';
+  const bytes = decodeBase64ToBytes(body.audioBase64);
+  const mimeType = body.mimeType?.trim() || 'audio/wav';
+
+  if (provider === 'deepgram') {
+    const baseUrl = (body.baseUrl?.trim() || c.env.DEEPGRAM_BASE_URL?.trim() || 'https://api.deepgram.com/v1')
+      .replace(/\/+$/, '')
+      .replace(/\/listen$/i, '');
+    const apiKey = (body.apiKey?.trim() || c.env.DEEPGRAM_API_KEY?.trim() || '').trim();
+    const model = (body.model?.trim() || 'nova-2').trim();
+    if (!apiKey) {
+      return c.json({ error: '请先配置 Deepgram API Key' }, 400);
+    }
+    if (!isSafeHttpUrl(baseUrl)) {
+      return c.json({ error: 'Deepgram 接口地址无效' }, 400);
+    }
+
+    const params = new URLSearchParams();
+    params.set('model', model);
+    params.set('smart_format', 'true');
+    params.set('punctuate', 'true');
+    const lang = body.language?.trim() || 'auto';
+    if (lang === 'auto') {
+      params.set('detect_language', 'true');
+    } else {
+      params.set('language', lang);
+    }
+
+    try {
+      const upstream = await fetch(`${baseUrl}/listen?${params.toString()}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${apiKey}`,
+          'Content-Type': mimeType,
+        },
+        body: bytes,
+      });
+      const text = await upstream.text();
+      const parsed = (() => {
+        try {
+          return JSON.parse(text) as {
+            results?: { channels?: Array<{ alternatives?: Array<{ transcript?: string }> }> };
+            err_msg?: string;
+            message?: string;
+            error?: string;
+          };
+        } catch {
+          return null;
+        }
+      })();
+
+      if (!upstream.ok) {
+        const errMsg =
+          parsed?.err_msg || parsed?.message || parsed?.error || text.slice(0, 220) || `HTTP ${upstream.status}`;
+        return c.json({ error: `Deepgram 语音识别返回错误 (${upstream.status}): ${errMsg}` }, 502);
+      }
+
+      const transcript =
+        parsed?.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || '';
+      return c.json({ text: transcript, provider: 'deepgram' }, 200);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Deepgram 请求失败';
+      return c.json({ error: `Deepgram 语音识别失败: ${message}` }, 502);
+    }
+  }
+
+  // OpenAI-compatible /audio/transcriptions fallback
   const baseUrl = (body.baseUrl?.trim() || c.env.AI_BASE_URL?.trim() || '').trim();
   const apiKey = (body.apiKey?.trim() || c.env.AI_API_KEY?.trim() || '').trim();
   const model = (body.model?.trim() || 'whisper-1').trim();
@@ -166,13 +319,11 @@ aiRoutes.post('/transcribe', async (c) => {
   }
 
   try {
-    const bytes = decodeBase64ToBytes(body.audioBase64);
-    const mimeType = body.mimeType?.trim() || 'audio/wav';
     const fileName = body.fileName?.trim() || 'recording.wav';
     const form = new FormData();
     form.append('file', new Blob([bytes], { type: mimeType }), fileName);
     form.append('model', model);
-    if (body.language?.trim()) {
+    if (body.language?.trim() && body.language !== 'auto') {
       form.append('language', body.language.trim());
     }
 
@@ -205,7 +356,7 @@ aiRoutes.post('/transcribe', async (c) => {
     }
 
     const transcript = typeof parsed?.text === 'string' ? parsed.text.trim() : text.trim();
-    return c.json({ text: transcript }, 200);
+    return c.json({ text: transcript, provider: 'openai_compatible' }, 200);
   } catch (err) {
     const message = err instanceof Error ? err.message : '音频转写请求失败';
     return c.json({ error: `语音转写失败: ${message}` }, 502);

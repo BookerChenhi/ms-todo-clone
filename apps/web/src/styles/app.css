@@ -1989,4 +1989,31 @@ html[data-desktop-stick="true"] .todo-detail {
   color: #ffffff;
 }
 
+.ai-search-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.ai-source-link {
+  font-size: 11px;
+  color: #2564cf;
+  background: #ffffff;
+  border: 1px solid #d5e2f7;
+  border-radius: 6px;
+  padding: 2px 7px;
+  text-decoration: none;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-source-link:hover {
+  background: #edf4ff;
+  text-decoration: underline;
+}
+
+
 

@@ -129,6 +129,12 @@
           "markdownDescription": "Enables the ai_chat_proxy_cmd command without any pre-configured scope."
         },
         {
+          "description": "Enables the ai_search_proxy_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ai-search-proxy-cmd",
+          "markdownDescription": "Enables the ai_search_proxy_cmd command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ai_transcribe_proxy_cmd command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ai-transcribe-proxy-cmd",
@@ -187,6 +193,12 @@
           "type": "string",
           "const": "deny-ai-chat-proxy-cmd",
           "markdownDescription": "Denies the ai_chat_proxy_cmd command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ai_search_proxy_cmd command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ai-search-proxy-cmd",
+          "markdownDescription": "Denies the ai_search_proxy_cmd command without any pre-configured scope."
         },
         {
           "description": "Denies the ai_transcribe_proxy_cmd command without any pre-configured scope.",

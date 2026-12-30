@@ -347,35 +347,75 @@ pub fn check_latest_release() -> Result<DesktopUpdateInfo, String> {
     }
 }
 
-pub fn download_and_launch_installer(
-    download_url: &str,
-    expected_sha256: Option<&str>,
-) -> Result<(), String> {
-    if !download_url.starts_with("https://github.com/BookerChenhi/ms-todo-clone/")
-        && !download_url.starts_with("https://objects.githubusercontent.com/")
-        && !download_url.starts_with("https://release-assets.githubusercontent.com/")
-        && !download_url.starts_with("https://my-ms-todo.pages.dev/downloads/")
-    {
-        return Err("拒绝从不受信任的下载地址更新".to_string());
+fn build_download_http_agent() -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        // Intentionally NO global `.timeout(...)` total cap so slow cross-border downloads never abort at 25s!
+        .user_agent(&format!("ms-todo-clone-desktop/{}", current_version()));
+
+    let has_env_proxy = std::env::var("HTTPS_PROXY")
+        .or_else(|_| std::env::var("https_proxy"))
+        .or_else(|_| std::env::var("HTTP_PROXY"))
+        .or_else(|_| std::env::var("http_proxy"))
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+
+    if !has_env_proxy {
+        if let Some(proxy_url) = read_windows_system_proxy() {
+            if let Ok(proxy) = ureq::Proxy::new(&proxy_url) {
+                builder = builder.proxy(proxy);
+            }
+        }
     }
 
-    let agent = build_http_agent();
+    builder.build()
+}
+
+/// Derives the mirror fallback URL between Cloudflare Pages downloads and GitHub Releases
+/// so a slow/blocked primary source automatically retries from the secondary mirror.
+pub(crate) fn derive_fallback_download_url(primary_url: &str) -> Option<String> {
+    if let Some(file_name) = primary_url.strip_prefix("https://my-ms-todo.pages.dev/downloads/") {
+        let clean = file_name.split('?').next().unwrap_or(file_name).trim();
+        let ver = extract_version_from_installer_name(clean)?;
+        return Some(format!(
+            "https://github.com/BookerChenhi/ms-todo-clone/releases/download/v{ver}/{clean}"
+        ));
+    }
+    if primary_url.starts_with("https://github.com/BookerChenhi/ms-todo-clone/releases/download/") {
+        let file_name = primary_url.rsplit('/').next()?.split('?').next()?.trim();
+        if file_name.ends_with(".exe") {
+            return Some(format!("https://my-ms-todo.pages.dev/downloads/{file_name}"));
+        }
+    }
+    None
+}
+
+fn extract_version_from_installer_name(file_name: &str) -> Option<String> {
+    // Matches ToDo-1.3.1-x64-Setup.exe or ToDo-Local-1.3.1-x64-Setup.exe
+    for part in file_name.split('-') {
+        let clean = part.trim_start_matches(['v', 'V']);
+        let segs: Vec<&str> = clean.split('.').collect();
+        if segs.len() == 3 && segs.iter().all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())) {
+            return Some(clean.to_string());
+        }
+    }
+    None
+}
+
+fn download_installer_to_path(
+    agent: &ureq::Agent,
+    url: &str,
+    temp_path: &std::path::Path,
+    expected_sha256: Option<&str>,
+) -> Result<(), String> {
     let resp = agent
-        .get(download_url)
+        .get(url)
         .call()
         .map_err(|e| format!("下载更新安装包失败: {e}"))?;
 
     let mut reader = resp.into_reader();
-    let mut temp_path = std::env::temp_dir();
-    temp_path.push(format!(
-        "ToDo-AutoUpdate-{}.exe",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
-    ));
-
-    let mut file = File::create(&temp_path).map_err(|e| format!("创建临时安装文件失败: {e}"))?;
+    let mut file = File::create(temp_path).map_err(|e| format!("创建临时安装文件失败: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 32 * 1024];
     let mut header_checked = false;
@@ -389,7 +429,7 @@ pub fn download_and_launch_installer(
         }
         if !header_checked {
             if n < 2 || buf[0] != b'M' || buf[1] != b'Z' {
-                let _ = std::fs::remove_file(&temp_path);
+                let _ = std::fs::remove_file(temp_path);
                 return Err("下载的文件不是有效的 Windows 安装包".to_string());
             }
             header_checked = true;
@@ -405,8 +445,46 @@ pub fn download_and_launch_installer(
         let actual_bytes = hasher.finalize();
         let actual_hex: String = actual_bytes.iter().map(|b| format!("{b:02x}")).collect();
         if !actual_hex.eq_ignore_ascii_case(expected.trim()) {
-            let _ = std::fs::remove_file(&temp_path);
+            let _ = std::fs::remove_file(temp_path);
             return Err("安装包 SHA-256 校验失败，已中止更新".to_string());
+        }
+    }
+    Ok(())
+}
+
+pub fn download_and_launch_installer(
+    download_url: &str,
+    expected_sha256: Option<&str>,
+) -> Result<(), String> {
+    if !download_url.starts_with("https://github.com/BookerChenhi/ms-todo-clone/")
+        && !download_url.starts_with("https://objects.githubusercontent.com/")
+        && !download_url.starts_with("https://release-assets.githubusercontent.com/")
+        && !download_url.starts_with("https://my-ms-todo.pages.dev/downloads/")
+    {
+        return Err("拒绝从不受信任的下载地址更新".to_string());
+    }
+
+    let agent = build_download_http_agent();
+    let mut temp_path = std::env::temp_dir();
+    temp_path.push(format!(
+        "ToDo-AutoUpdate-{}.exe",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    ));
+
+    if let Err(primary_err) = download_installer_to_path(&agent, download_url, &temp_path, expected_sha256) {
+        let _ = std::fs::remove_file(&temp_path);
+        if let Some(fallback_url) = derive_fallback_download_url(download_url) {
+            download_installer_to_path(&agent, &fallback_url, &temp_path, expected_sha256).map_err(
+                |fallback_err| {
+                    let _ = std::fs::remove_file(&temp_path);
+                    format!("主源与备用镜像均下载失败（主源：{primary_err}；备用源：{fallback_err}）")
+                },
+            )?;
+        } else {
+            return Err(primary_err);
         }
     }
 
@@ -444,6 +522,22 @@ mod tests {
             Some("http://127.0.0.1:10809".to_string())
         );
         assert_eq!(parse_windows_proxy_server("   "), None);
+    }
+
+    #[test]
+    fn derives_dual_source_fallback_urls() {
+        assert_eq!(
+            derive_fallback_download_url("https://my-ms-todo.pages.dev/downloads/ToDo-1.3.1-x64-Setup.exe"),
+            Some("https://github.com/BookerChenhi/ms-todo-clone/releases/download/v1.3.1/ToDo-1.3.1-x64-Setup.exe".to_string())
+        );
+        assert_eq!(
+            derive_fallback_download_url("https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.3.1-x64-Setup.exe"),
+            Some("https://github.com/BookerChenhi/ms-todo-clone/releases/download/v1.3.1/ToDo-Local-1.3.1-x64-Setup.exe".to_string())
+        );
+        assert_eq!(
+            derive_fallback_download_url("https://github.com/BookerChenhi/ms-todo-clone/releases/download/v1.3.1/ToDo-1.3.1-x64-Setup.exe"),
+            Some("https://my-ms-todo.pages.dev/downloads/ToDo-1.3.1-x64-Setup.exe".to_string())
+        );
     }
 
     #[test]

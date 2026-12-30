@@ -1,15 +1,15 @@
 {
-  "version": "1.3.0",
-  "releaseUrl": "https://github.com/BookerChenhi/ms-todo-clone/releases/tag/v1.3.0",
-  "notes": "全功能控制 AI 大模型助手一二期合体上线：底部混合输入栏 + 向上弹出式 AI 对话面板（Ctrl+K）、18 项全应用人机同权操作（删除需勾选确认）、断网/异常自动降级本地 NLP、实时语音听写 + 16kHz WAV 录音输入（多模态直传与语音转写双协议）、API 联网搜索一键开关、详情页一键 AI 拆解子步骤、粘图看图建任务与今日简报。",
+  "version": "1.3.1",
+  "releaseUrl": "https://github.com/BookerChenhi/ms-todo-clone/releases/tag/v1.3.1",
+  "notes": "升级三大独立 AI 接入入口：通用大模型不变，联网搜索默认接入 Tavily（带实时摘要与来源链接，兼容通用模型联网），语音模型默认接入 Deepgram（nova-2/nova-3 自动识语种，兼容通用语音接口）；同时彻底修复自动更新下载时报 time out reading response 的 25 秒总超时问题，升级为 60 秒单块断流超时 + Cloudflare/GitHub 双源自动重试。",
   "cloudSetup": {
-    "name": "ToDo-1.3.0-x64-Setup.exe",
-    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-1.3.0-x64-Setup.exe",
-    "sha256": "9525091449828eee3813d58e38eace98d141cb7cc4173756b345653f8f34cd50"
+    "name": "ToDo-1.3.1-x64-Setup.exe",
+    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-1.3.1-x64-Setup.exe",
+    "sha256": "ac12a86c60a231ba6ddad2459253142acfe5aebe39661403eae703a7e1341f65"
   },
   "localSetup": {
-    "name": "ToDo-Local-1.3.0-x64-Setup.exe",
-    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.3.0-x64-Setup.exe",
-    "sha256": "334a700b31317f92a0a2b4c9466608bdc15fa6122d874fb3e5566315b66d7246"
+    "name": "ToDo-Local-1.3.1-x64-Setup.exe",
+    "url": "https://my-ms-todo.pages.dev/downloads/ToDo-Local-1.3.1-x64-Setup.exe",
+    "sha256": "ade9091d8f8a72da61e1244e6c6ab9d1c5547181fd334bc155b45e2039cc4ded"
   }
 }

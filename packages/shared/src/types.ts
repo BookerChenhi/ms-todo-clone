@@ -150,5 +150,7 @@ export interface ServerCapabilities {
     icloudSync: boolean;
     aiProxy?: boolean;
     aiServerDefault?: boolean;
+    tavilyServerDefault?: boolean;
+    deepgramServerDefault?: boolean;
   };
 }

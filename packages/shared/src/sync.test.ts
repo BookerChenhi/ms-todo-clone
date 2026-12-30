@@ -3,18 +3,21 @@ import {
   DEFAULT_AI_SETTINGS,
   applePriorityToImportant,
   applyDueDateMyDayRule,
+  buildDeepgramListenUrl,
   buildOpenAiTools,
   buildWebSearchChatExtras,
   buildWorkspaceContextSnapshot,
   computeNextDueDate,
   extractHashtags,
   formatRecurrenceLabel,
+  formatTavilySearchContext,
   importantToApplePriority,
   isDestructiveAiAction,
   mergeAppleReminderIntoTask,
   mergeTasksLww,
   normalizeAiRecurrence,
   normalizeAiReminderTimestamp,
+  parseDeepgramTranscript,
   parseNaturalTaskInput,
   parseOpenAiAssistantResponse,
   sortTasksByDueTime,
@@ -487,6 +490,37 @@ describe('AI full-control assistant engine (v1.3.0)', () => {
     );
     expect(offExtras.enable_search).toBeUndefined();
     expect(offExtras.web_search_options).toBeUndefined();
+  });
+
+  it('defaults searchProvider to tavily, voiceProvider to deepgram, and formats Deepgram/Tavily payloads', () => {
+    expect(DEFAULT_AI_SETTINGS.searchProvider).toBe('tavily');
+    expect(DEFAULT_AI_SETTINGS.voiceProvider).toBe('deepgram');
+
+    expect(buildDeepgramListenUrl('https://api.deepgram.com/v1', 'nova-2', 'auto')).toBe(
+      'https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&punctuate=true&detect_language=true',
+    );
+    expect(buildDeepgramListenUrl('https://api.deepgram.com/v1/listen', 'nova-3', 'zh-CN')).toBe(
+      'https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=zh-CN',
+    );
+
+    expect(
+      parseDeepgramTranscript({
+        results: { channels: [{ alternatives: [{ transcript: '明天下午两点开会' }] }] },
+      }),
+    ).toBe('明天下午两点开会');
+
+    const ctx = formatTavilySearchContext(
+      '上海天气',
+      {
+        provider: 'tavily',
+        answer: '上海今日晴 12°C',
+        results: [{ title: '上海天气预报', url: 'https://weather.example.com', content: '晴转多云' }],
+      },
+      'zh',
+    );
+    expect(ctx).toContain('Tavily 实时联网搜索结果');
+    expect(ctx).toContain('上海今日晴 12°C');
+    expect(ctx).toContain('https://weather.example.com');
   });
 });
 

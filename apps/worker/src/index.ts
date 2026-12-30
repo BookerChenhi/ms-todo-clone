@@ -30,6 +30,8 @@ app.get('/api/health', (c) => {
       icloudSync: isIcloudSyncEnabled(c.env),
       aiProxy: true,
       aiServerDefault: isServerAiDefaultConfigured(c.env),
+      tavilyServerDefault: Boolean(c.env.TAVILY_API_KEY?.trim()),
+      deepgramServerDefault: Boolean(c.env.DEEPGRAM_API_KEY?.trim()),
     },
     env: c.env.APP_ENV ?? 'development',
     timestamp: new Date().toISOString(),

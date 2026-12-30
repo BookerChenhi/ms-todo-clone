@@ -19,6 +19,11 @@ export interface WorkerEnv {
   AI_BASE_URL?: string;
   AI_API_KEY?: string;
   AI_MODEL?: string;
+  /** Optional admin-configured Tavily web search & Deepgram speech defaults */
+  TAVILY_API_KEY?: string;
+  TAVILY_BASE_URL?: string;
+  DEEPGRAM_API_KEY?: string;
+  DEEPGRAM_BASE_URL?: string;
   APP_ENV?: string;
 }
 

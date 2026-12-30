@@ -23,6 +23,10 @@ const ENABLE_ICLOUD_SYNC = (process.env.ENABLE_ICLOUD_SYNC ?? 'false').trim().to
 const AI_BASE_URL = (process.env.AI_BASE_URL ?? '').trim();
 const AI_API_KEY = (process.env.AI_API_KEY ?? '').trim();
 const AI_MODEL = (process.env.AI_MODEL ?? '').trim();
+const TAVILY_API_KEY = (process.env.TAVILY_API_KEY ?? '').trim();
+const TAVILY_BASE_URL = (process.env.TAVILY_BASE_URL ?? 'https://api.tavily.com').trim();
+const DEEPGRAM_API_KEY = (process.env.DEEPGRAM_API_KEY ?? '').trim();
+const DEEPGRAM_BASE_URL = (process.env.DEEPGRAM_BASE_URL ?? 'https://api.deepgram.com/v1').trim();
 const MAX_ATTACHMENT_MB = Math.max(1, Number(process.env.MAX_ATTACHMENT_MB ?? '25') || 25);
 const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -95,6 +99,8 @@ app.get('/api/health', (c) => {
       icloudSync: ENABLE_ICLOUD_SYNC,
       aiProxy: true,
       aiServerDefault: Boolean(AI_BASE_URL && AI_MODEL),
+      tavilyServerDefault: Boolean(TAVILY_API_KEY),
+      deepgramServerDefault: Boolean(DEEPGRAM_API_KEY),
     },
     timestamp: new Date().toISOString(),
   });
@@ -402,9 +408,106 @@ app.post('/api/ai/chat', requireUserSession, async (c) => {
   }
 });
 
+app.post('/api/ai/search', requireUserSession, async (c) => {
+  const body = await c.req
+    .json<{
+      baseUrl?: string;
+      apiKey?: string;
+      query?: string;
+      searchDepth?: 'basic' | 'advanced';
+      maxResults?: number;
+    }>()
+    .catch(() => null);
+
+  const query = body?.query?.trim() || '';
+  if (!query) {
+    return c.json({ error: '缺少搜索关键词 query' }, 400);
+  }
+
+  const baseUrl = (body?.baseUrl?.trim() || TAVILY_BASE_URL || 'https://api.tavily.com')
+    .replace(/\/+$/, '')
+    .replace(/\/search$/i, '');
+  const apiKey = (body?.apiKey?.trim() || TAVILY_API_KEY).trim();
+  if (!apiKey) {
+    return c.json({ error: '请先配置 Tavily API Key（tvly-...）' }, 400);
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    return c.json({ error: 'Tavily 接口地址无效' }, 400);
+  }
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    return c.json({ error: 'Tavily 接口仅支持 http/https 协议' }, 400);
+  }
+  if (parsedUrl.hostname === '169.254.169.254') {
+    return c.json({ error: '不允许访问此主机地址' }, 400);
+  }
+
+  try {
+    const upstream = await fetch(`${baseUrl}/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        api_key: apiKey,
+        query,
+        search_depth: body?.searchDepth === 'advanced' ? 'advanced' : 'basic',
+        include_answer: true,
+        max_results: Math.max(1, Math.min(8, Number(body?.maxResults) || 5)),
+      }),
+    });
+    const text = await upstream.text();
+    const parsed = (() => {
+      try {
+        return JSON.parse(text) as {
+          answer?: string;
+          results?: Array<{ title?: string; url?: string; content?: string }>;
+          detail?: { error?: string } | string;
+          error?: string;
+        };
+      } catch {
+        return null;
+      }
+    })();
+
+    if (!upstream.ok) {
+      const errMsg =
+        (typeof parsed?.detail === 'object' ? parsed.detail?.error : parsed?.detail) ||
+        parsed?.error ||
+        text.slice(0, 220) ||
+        `HTTP ${upstream.status}`;
+      return c.json({ error: `Tavily 搜索接口返回错误 (${upstream.status}): ${errMsg}` }, 502);
+    }
+
+    const results = (parsed?.results ?? [])
+      .filter((r) => Boolean(r?.title && r?.url))
+      .map((r) => ({
+        title: String(r.title),
+        url: String(r.url),
+        content: String(r.content ?? ''),
+      }));
+    return c.json(
+      {
+        provider: 'tavily',
+        answer: typeof parsed?.answer === 'string' ? parsed.answer : undefined,
+        results,
+      },
+      200,
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Tavily 请求失败';
+    return c.json({ error: `无法连接 Tavily 搜索服务: ${message}` }, 502);
+  }
+});
+
 app.post('/api/ai/transcribe', requireUserSession, async (c) => {
   const body = await c.req
     .json<{
+      provider?: 'deepgram' | 'openai_compatible';
       baseUrl?: string;
       apiKey?: string;
       model?: string;
@@ -417,6 +520,83 @@ app.post('/api/ai/transcribe', requireUserSession, async (c) => {
 
   if (!body?.audioBase64) {
     return c.json({ error: '缺少音频数据 audioBase64' }, 400);
+  }
+
+  const provider = body.provider === 'deepgram' ? 'deepgram' : 'openai_compatible';
+  const rawB64 = body.audioBase64.includes(',')
+    ? body.audioBase64.slice(body.audioBase64.indexOf(',') + 1)
+    : body.audioBase64;
+  const bytes = Buffer.from(rawB64.trim(), 'base64');
+  const mimeType = body.mimeType?.trim() || 'audio/wav';
+
+  if (provider === 'deepgram') {
+    const baseUrl = (body.baseUrl?.trim() || DEEPGRAM_BASE_URL || 'https://api.deepgram.com/v1')
+      .replace(/\/+$/, '')
+      .replace(/\/listen$/i, '');
+    const apiKey = (body.apiKey?.trim() || DEEPGRAM_API_KEY).trim();
+    const model = (body.model?.trim() || 'nova-2').trim();
+    if (!apiKey) {
+      return c.json({ error: '请先配置 Deepgram API Key' }, 400);
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(baseUrl);
+    } catch {
+      return c.json({ error: 'Deepgram 接口地址无效' }, 400);
+    }
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      return c.json({ error: 'Deepgram 接口仅支持 http/https 协议' }, 400);
+    }
+    if (parsedUrl.hostname === '169.254.169.254') {
+      return c.json({ error: '不允许访问此主机地址' }, 400);
+    }
+
+    const params = new URLSearchParams();
+    params.set('model', model);
+    params.set('smart_format', 'true');
+    params.set('punctuate', 'true');
+    const lang = body.language?.trim() || 'auto';
+    if (lang === 'auto') {
+      params.set('detect_language', 'true');
+    } else {
+      params.set('language', lang);
+    }
+
+    try {
+      const upstream = await fetch(`${baseUrl}/listen?${params.toString()}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${apiKey}`,
+          'Content-Type': mimeType,
+        },
+        body: bytes,
+      });
+      const text = await upstream.text();
+      const parsed = (() => {
+        try {
+          return JSON.parse(text) as {
+            results?: { channels?: Array<{ alternatives?: Array<{ transcript?: string }> }> };
+            err_msg?: string;
+            message?: string;
+            error?: string;
+          };
+        } catch {
+          return null;
+        }
+      })();
+      if (!upstream.ok) {
+        const errMsg =
+          parsed?.err_msg || parsed?.message || parsed?.error || text.slice(0, 220) || `HTTP ${upstream.status}`;
+        return c.json({ error: `Deepgram 语音识别返回错误 (${upstream.status}): ${errMsg}` }, 502);
+      }
+      const transcript =
+        parsed?.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || '';
+      return c.json({ text: transcript, provider: 'deepgram' }, 200);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Deepgram 请求失败';
+      return c.json({ error: `Deepgram 语音识别失败: ${message}` }, 502);
+    }
   }
 
   const baseUrl = (body.baseUrl?.trim() || AI_BASE_URL).replace(/\/+$/, '');
@@ -445,17 +625,12 @@ app.post('/api/ai/transcribe', requireUserSession, async (c) => {
   const endpoint = `${stripped}/audio/transcriptions`;
 
   try {
-    const rawB64 = body.audioBase64.includes(',')
-      ? body.audioBase64.slice(body.audioBase64.indexOf(',') + 1)
-      : body.audioBase64;
-    const bytes = Buffer.from(rawB64.trim(), 'base64');
-    const mimeType = body.mimeType?.trim() || 'audio/wav';
     const fileName = body.fileName?.trim() || 'recording.wav';
 
     const form = new FormData();
     form.append('file', new Blob([bytes], { type: mimeType }), fileName);
     form.append('model', model);
-    if (body.language?.trim()) {
+    if (body.language?.trim() && body.language !== 'auto') {
       form.append('language', body.language.trim());
     }
 
@@ -488,7 +663,7 @@ app.post('/api/ai/transcribe', requireUserSession, async (c) => {
     }
 
     const transcript = typeof parsed?.text === 'string' ? parsed.text.trim() : text.trim();
-    return c.json({ text: transcript }, 200);
+    return c.json({ text: transcript, provider: 'openai_compatible' }, 200);
   } catch (err) {
     const message = err instanceof Error ? err.message : '音频转写失败';
     return c.json({ error: `语音转写失败: ${message}` }, 502);

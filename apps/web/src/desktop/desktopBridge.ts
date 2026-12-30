@@ -133,6 +133,7 @@ export async function desktopAiChatProxy(
 }
 
 export async function desktopAiTranscribeProxy(
+  provider: 'deepgram' | 'openai_compatible',
   baseUrl: string,
   apiKey: string,
   model: string,
@@ -147,6 +148,7 @@ export async function desktopAiTranscribeProxy(
     throw new Error('Desktop IPC not available');
   }
   return await invoke<string>('ai_transcribe_proxy_cmd', {
+    provider,
     baseUrl,
     apiKey,
     model,
@@ -154,6 +156,24 @@ export async function desktopAiTranscribeProxy(
     mimeType,
     fileName,
     language: language ?? null,
+    timeoutMs,
+  });
+}
+
+export async function desktopAiSearchProxy(
+  baseUrl: string,
+  apiKey: string,
+  payloadJson: string,
+  timeoutMs = 20000,
+): Promise<string> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('Desktop IPC not available');
+  }
+  return await invoke<string>('ai_search_proxy_cmd', {
+    baseUrl,
+    apiKey,
+    payloadJson,
     timeoutMs,
   });
 }

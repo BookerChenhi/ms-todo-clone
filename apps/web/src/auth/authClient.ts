@@ -130,7 +130,13 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
       deployment?: string;
       service?: string;
       maxAttachmentBytes?: number;
-      features?: { icloudSync?: boolean; aiProxy?: boolean; aiServerDefault?: boolean };
+      features?: {
+        icloudSync?: boolean;
+        aiProxy?: boolean;
+        aiServerDefault?: boolean;
+        tavilyServerDefault?: boolean;
+        deepgramServerDefault?: boolean;
+      };
     };
     return {
       deployment:
@@ -146,6 +152,8 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
         icloudSync: Boolean(data.features?.icloudSync),
         aiProxy: Boolean(data.features?.aiProxy),
         aiServerDefault: Boolean(data.features?.aiServerDefault),
+        tavilyServerDefault: Boolean(data.features?.tavilyServerDefault),
+        deepgramServerDefault: Boolean(data.features?.deepgramServerDefault),
       },
     };
   } catch {

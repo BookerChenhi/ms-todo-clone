@@ -98,6 +98,21 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
 
 export type AiWebSearchMode = 'auto' | 'enable_search' | 'openai_web_search' | 'online_suffix';
 export type AiAudioInputMode = 'multimodal' | 'transcribe';
+export type AiSearchProvider = 'tavily' | 'llm_builtin';
+export type AiVoiceProvider = 'deepgram' | 'openai_compatible';
+export type DeepgramLanguageOption = 'auto' | 'zh-CN' | 'en' | 'multi';
+
+export interface AiSearchSource {
+  title: string;
+  url: string;
+  content?: string;
+}
+
+export interface AiSearchResponse {
+  answer?: string;
+  results: AiSearchSource[];
+  provider: 'tavily';
+}
 
 export interface AiSettings {
   enabled: boolean;
@@ -109,7 +124,18 @@ export interface AiSettings {
   autoExecuteSafeActions: boolean;
   timeoutMs: number;
   webSearchEnabled: boolean;
+  /** Default: 'tavily', with full compatibility for 'llm_builtin' */
+  searchProvider: AiSearchProvider;
+  tavilyApiKey: string;
+  tavilyBaseUrl: string;
+  tavilySearchDepth: 'basic' | 'advanced';
   webSearchMode: AiWebSearchMode;
+  /** Default: 'deepgram', with full compatibility for 'openai_compatible' */
+  voiceProvider: AiVoiceProvider;
+  deepgramApiKey: string;
+  deepgramBaseUrl: string;
+  deepgramModel: string;
+  deepgramLanguage: DeepgramLanguageOption;
   audioInputMode: AiAudioInputMode;
   transcribeModel: string;
   extraBodyJson: string;
@@ -125,7 +151,16 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   autoExecuteSafeActions: true,
   timeoutMs: 25000,
   webSearchEnabled: false,
+  searchProvider: 'tavily',
+  tavilyApiKey: '',
+  tavilyBaseUrl: 'https://api.tavily.com',
+  tavilySearchDepth: 'basic',
   webSearchMode: 'auto',
+  voiceProvider: 'deepgram',
+  deepgramApiKey: '',
+  deepgramBaseUrl: 'https://api.deepgram.com/v1',
+  deepgramModel: 'nova-2',
+  deepgramLanguage: 'auto',
   audioInputMode: 'multimodal',
   transcribeModel: 'whisper-1',
   extraBodyJson: '',
@@ -193,6 +228,8 @@ export interface AiMessageRecord {
     format: 'wav' | 'mp3';
   };
   webSearchUsed?: boolean;
+  searchProviderLabel?: string;
+  searchSources?: Array<{ title: string; url: string }>;
   actions?: AiActionRecord[];
   fallbackUsed?: boolean;
   createdAt: string;
@@ -983,4 +1020,89 @@ export function buildWebSearchChatExtras(
     ...(extraBody ? { extraBody } : {}),
   };
 }
+
+/**
+ * Normalizes a Deepgram Pre-Recorded Listen endpoint with query parameters.
+ */
+export function buildDeepgramListenUrl(
+  rawBaseUrl: string,
+  model = 'nova-2',
+  language: DeepgramLanguageOption | string = 'auto',
+): string {
+  const base = (rawBaseUrl.trim() || 'https://api.deepgram.com/v1')
+    .replace(/\/+$/, '')
+    .replace(/\/listen$/i, '');
+  const params = new URLSearchParams();
+  params.set('model', model.trim() || 'nova-2');
+  params.set('smart_format', 'true');
+  params.set('punctuate', 'true');
+  const lang = language.trim();
+  if (!lang || lang === 'auto') {
+    params.set('detect_language', 'true');
+  } else {
+    params.set('language', lang);
+  }
+  return `${base}/listen?${params.toString()}`;
+}
+
+/**
+ * Extracts transcript text from a Deepgram `/v1/listen` JSON response.
+ */
+export function parseDeepgramTranscript(raw: unknown): string {
+  const obj = raw as {
+    results?: {
+      channels?: Array<{
+        alternatives?: Array<{ transcript?: string }>;
+      }>;
+    };
+    transcript?: string;
+    text?: string;
+  } | null;
+  const fromChannel = obj?.results?.channels?.[0]?.alternatives?.[0]?.transcript;
+  if (typeof fromChannel === 'string' && fromChannel.trim()) {
+    return fromChannel.trim();
+  }
+  if (typeof obj?.transcript === 'string' && obj.transcript.trim()) {
+    return obj.transcript.trim();
+  }
+  if (typeof obj?.text === 'string' && obj.text.trim()) {
+    return obj.text.trim();
+  }
+  return '';
+}
+
+/**
+ * Formats Tavily search results into a concise RAG grounding block for the chat LLM.
+ */
+export function formatTavilySearchContext(
+  query: string,
+  search: AiSearchResponse,
+  lang: 'zh' | 'en' = 'zh',
+): string {
+  const lines: string[] = [
+    lang === 'en'
+      ? `[Live Tavily Web Search Results for: "${query}"]`
+      : `【Tavily 实时联网搜索结果（关键词：${query}）】`,
+  ];
+  if (search.answer?.trim()) {
+    lines.push(
+      lang === 'en'
+        ? `Summary: ${search.answer.trim()}`
+        : `实时摘要：${search.answer.trim()}`,
+    );
+  }
+  for (let i = 0; i < Math.min(5, search.results.length); i += 1) {
+    const r = search.results[i];
+    if (!r) continue;
+    const snippet = (r.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
+    lines.push(`[${i + 1}] ${r.title} (${r.url})${snippet ? `\n    ${snippet}` : ''}`);
+  }
+  lines.push(
+    lang === 'en'
+      ? 'Use these real-time search facts to answer accurately and execute any requested To Do tools.'
+      : '请结合以上实时联网搜索结果准确回答用户问题，并在需要时调用待办工具执行操作。',
+  );
+  return lines.join('\n');
+}
+
 

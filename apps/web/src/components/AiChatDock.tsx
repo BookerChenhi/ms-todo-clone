@@ -482,7 +482,31 @@ export function AiChatDock({
 
                       {msg.webSearchUsed && (
                         <div className="ai-websearch-badge">
-                          🌐 {lang === 'en' ? 'Web Search enabled' : '已启用 API 联网搜索'}
+                          🌐{' '}
+                          {msg.searchProviderLabel
+                            ? lang === 'en'
+                              ? `Web Search: ${msg.searchProviderLabel}`
+                              : `已联网搜索（${msg.searchProviderLabel}）`
+                            : lang === 'en'
+                              ? 'Web Search enabled'
+                              : '已启用联网搜索'}
+                        </div>
+                      )}
+
+                      {msg.searchSources && msg.searchSources.length > 0 && (
+                        <div className="ai-search-sources">
+                          {msg.searchSources.map((src, idx) => (
+                            <a
+                              key={`${src.url}-${idx}`}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="ai-source-link"
+                              title={src.url}
+                            >
+                              🔗 {src.title}
+                            </a>
+                          ))}
                         </div>
                       )}
 

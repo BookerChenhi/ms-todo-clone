@@ -26,7 +26,8 @@
     "allow-check-for-updates-cmd",
     "allow-install-update-cmd",
     "allow-ai-chat-proxy-cmd",
-    "allow-ai-transcribe-proxy-cmd"
+    "allow-ai-transcribe-proxy-cmd",
+    "allow-ai-search-proxy-cmd"
   ]
 }
 

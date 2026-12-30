@@ -442,6 +442,7 @@ async fn ai_chat_proxy_cmd(
 
 #[tauri::command]
 async fn ai_transcribe_proxy_cmd(
+    provider: Option<String>,
     base_url: String,
     api_key: String,
     model: String,
@@ -452,8 +453,10 @@ async fn ai_transcribe_proxy_cmd(
     timeout_ms: Option<u64>,
 ) -> Result<String, String> {
     let timeout = timeout_ms.unwrap_or(30_000);
+    let prov = provider.unwrap_or_else(|| "openai_compatible".to_string());
     tauri::async_runtime::spawn_blocking(move || {
         ai_proxy::send_ai_transcribe_request(
+            &prov,
             &base_url,
             &api_key,
             &model,
@@ -466,6 +469,21 @@ async fn ai_transcribe_proxy_cmd(
     })
     .await
     .map_err(|e| format!("语音转写任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn ai_search_proxy_cmd(
+    base_url: String,
+    api_key: String,
+    payload_json: String,
+    timeout_ms: Option<u64>,
+) -> Result<String, String> {
+    let timeout = timeout_ms.unwrap_or(20_000);
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_proxy::send_tavily_search_request(&base_url, &api_key, &payload_json, timeout)
+    })
+    .await
+    .map_err(|e| format!("Tavily 搜索任务异常: {e}"))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -489,6 +507,7 @@ pub fn run() {
             install_update_cmd,
             ai_chat_proxy_cmd,
             ai_transcribe_proxy_cmd,
+            ai_search_proxy_cmd,
         ])
         .on_page_load(|window, _payload| {
             let app = window.app_handle();
@@ -908,6 +927,7 @@ mod tests {
         "install_update_cmd",
         "ai_chat_proxy_cmd",
         "ai_transcribe_proxy_cmd",
+        "ai_search_proxy_cmd",
     ];
 
     #[test]

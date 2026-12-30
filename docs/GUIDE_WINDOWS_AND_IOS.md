@@ -4,20 +4,23 @@
 
 ## 一、Windows 桌面客户端（`.exe`，支持桌面贴纸模式）
 
-### 1. 下载与安装（v1.3.0，全功能控制 AI 大模型助手 + 闹钟级强提醒 + 防 Win+D 隐藏）
+### 1. 下载与安装（v1.3.1，通用大模型 + 默认 Tavily 联网 + 默认 Deepgram 语音 + 自动更新防超时）
 直接从本 GitHub 仓库下载（无需配置开发环境）：
 
 - **方式 A（推荐，GitHub Releases 页面）**：打开仓库右侧 **Releases** 下载最新版本；
 - **方式 B（直接下载仓库内置包）**：
-  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.3.0-x64-Setup.exe`](../releases/windows/ToDo-1.3.0-x64-Setup.exe)
-  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.3.0-Portable-x64.exe`](../releases/windows/ToDo-1.3.0-Portable-x64.exe)
-  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.3.0-x64-Setup.exe`](../releases/windows/ToDo-Local-1.3.0-x64-Setup.exe)
-  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.3.0-Portable-x64.exe`](../releases/windows/ToDo-Local-1.3.0-Portable-x64.exe)
+  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.3.1-x64-Setup.exe`](../releases/windows/ToDo-1.3.1-x64-Setup.exe)
+  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.3.1-Portable-x64.exe`](../releases/windows/ToDo-1.3.1-Portable-x64.exe)
+  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.3.1-x64-Setup.exe`](../releases/windows/ToDo-Local-1.3.1-x64-Setup.exe)
+  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.3.1-Portable-x64.exe`](../releases/windows/ToDo-Local-1.3.1-Portable-x64.exe)
   - 校验码见 [`releases/windows/SHA256SUMS.txt`](../releases/windows/SHA256SUMS.txt)。
 
-> **AI 大模型助手快速上手**：打开左下角 **「账号与设置 → ✨ AI 大模型助手设置」** 选择预设（DeepSeek / 通义千问 / Gemini / OpenAI / Kimi / 豆包 / 本地 Ollama）填入 Key 后点「测试 AI 连接」。按 **`Ctrl + K`** 或点击底部 **`✨ AI`** 即可对话；支持粘贴截图建任务、详情页一键「AI 拆解子步骤」、顶栏一键「今日简报」以及全应用 18 项人机同权操作。断网或未配置时自动降级为本地 NLP 识别引擎。
+> **三大独立 AI 入口快速上手**：打开左下角 **「账号与设置 → ✨ AI 大模型助手设置」**：
+> 1. **通用大模型**：选预设（DeepSeek / 通义千问 / Gemini / OpenAI / Kimi / 豆包 / 本地 Ollama / 自定义）填 Key；
+> 2. **联网搜索**：默认 **Tavily**（填 `tvly-...` Key 即可给任意通用大模型赋予实时联网与参考来源链接），也可一键切换「通用模型联网」；
+> 3. **语音模型**：默认 **Deepgram**（填 Key，默认 `nova-2` 自动识别语种），也可一键切换「通用语音接口」（支持多模态音频直传与 `/audio/transcriptions`）。三者均提供独立「测试连接」按钮。
 >
-> **内置自动更新**：客户端启动后会自动静默检查最新版本；有新版本时会弹出 Windows 原生通知，你可以在左下角 **「账号与设置」** 或右键系统托盘菜单中一键下载、自动 SHA-256 校验并启动安装程序完成升级。
+> **内置自动更新**：采用 60 秒单块断流超时 + Cloudflare / GitHub 双源自动重试，不再出现 25 秒超时中断。
 >
 > **Windows SmartScreen 提示说明**：开源自编译软件不含商业 EV 签名证书，首次双击若弹出蓝色保护窗口，点 **「更多信息」→「仍要运行」** 即可。
 
