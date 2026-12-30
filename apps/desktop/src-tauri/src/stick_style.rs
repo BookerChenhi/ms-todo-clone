@@ -291,6 +291,70 @@ html[data-desktop-stick="true"] .todo-detail .attachment-size {{
 html[data-desktop-stick="true"] .todo-detail .fui-Button {{
   color: #ffffff !important;
 }}
+html[data-desktop-stick="true"] .ai-chat-panel {{
+  background: rgba(16, 20, 28, {detail_alpha:.2}) !important;
+  color: #ffffff !important;
+  border-color: rgba(124, 196, 255, 0.32) !important;
+}}
+html[data-desktop-stick="true"] .ai-chat-header {{
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.14) !important;
+}}
+html[data-desktop-stick="true"] .ai-chat-title,
+html[data-desktop-stick="true"] .ai-header-icon-btn,
+html[data-desktop-stick="true"] .ai-empty-title {{
+  color: rgba(255, 255, 255, 0.92) !important;
+}}
+html[data-desktop-stick="true"] .ai-conv-select {{
+  background: rgba(20, 26, 36, 0.9) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}}
+html[data-desktop-stick="true"] .ai-prompt-chip,
+html[data-desktop-stick="true"] .ai-header-chip {{
+  background: rgba(124, 196, 255, 0.16) !important;
+  color: #d8edff !important;
+  border-color: rgba(124, 196, 255, 0.32) !important;
+}}
+html[data-desktop-stick="true"] .ai-msg-bubble.assistant {{
+  background: rgba(255, 255, 255, 0.10) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}}
+html[data-desktop-stick="true"] .ai-action-item,
+html[data-desktop-stick="true"] .ai-confirm-card {{
+  background: rgba(14, 18, 26, 0.82) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.20) !important;
+}}
+html[data-desktop-stick="true"] .ai-action-label,
+html[data-desktop-stick="true"] .ai-confirm-title {{
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .ai-action-result {{
+  color: rgba(255, 255, 255, 0.78) !important;
+}}
+html[data-desktop-stick="true"] .ai-attach-btn {{
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}}
+html[data-desktop-stick="true"] .ai-attach-btn.is-recording-btn {{
+  background: #d13438 !important;
+  border-color: #ff8f8f !important;
+  color: #ffffff !important;
+}}
+html[data-desktop-stick="true"] .ai-header-chip.active {{
+  background: #2564cf !important;
+  color: #ffffff !important;
+  border-color: #7cc4ff !important;
+}}
+html[data-desktop-stick="true"] .ai-pending-images-bar,
+html[data-desktop-stick="true"] .ai-pending-audio-chip {{
+  background: rgba(16, 20, 28, 0.86) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+}}
 #ms-todo-stick-hint {{
 {hint_pos_css}
   background: rgba(0, 0, 0, 0.56);
@@ -400,7 +464,8 @@ html[data-desktop-stick="true"] .add-task-input {{
 }}
 html[data-desktop-stick="true"] .todo-detail,
 html[data-desktop-stick="true"] .detail-topbar,
-html[data-desktop-stick="true"] .detail-footer {{
+html[data-desktop-stick="true"] .detail-footer,
+html[data-desktop-stick="true"] .ai-chat-panel {{
   background: rgba(250, 251, 253, {detail_alpha:.2}) !important;
   color: #12151c !important;
   backdrop-filter: blur(14px);

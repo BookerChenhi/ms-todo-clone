@@ -1,3 +1,4 @@
+mod ai_proxy;
 mod config;
 mod desktop_pin;
 mod hotkey;
@@ -424,6 +425,49 @@ async fn install_update_cmd(
     Ok(())
 }
 
+#[tauri::command]
+async fn ai_chat_proxy_cmd(
+    base_url: String,
+    api_key: String,
+    payload_json: String,
+    timeout_ms: Option<u64>,
+) -> Result<String, String> {
+    let timeout = timeout_ms.unwrap_or(25_000);
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_proxy::send_ai_chat_request(&base_url, &api_key, &payload_json, timeout)
+    })
+    .await
+    .map_err(|e| format!("AI 请求任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn ai_transcribe_proxy_cmd(
+    base_url: String,
+    api_key: String,
+    model: String,
+    audio_base64: String,
+    mime_type: String,
+    file_name: String,
+    language: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<String, String> {
+    let timeout = timeout_ms.unwrap_or(30_000);
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_proxy::send_ai_transcribe_request(
+            &base_url,
+            &api_key,
+            &model,
+            &audio_base64,
+            &mime_type,
+            &file_name,
+            language.as_deref(),
+            timeout,
+        )
+    })
+    .await
+    .map_err(|e| format!("语音转写任务异常: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -443,6 +487,8 @@ pub fn run() {
             send_native_notification_cmd,
             check_for_updates_cmd,
             install_update_cmd,
+            ai_chat_proxy_cmd,
+            ai_transcribe_proxy_cmd,
         ])
         .on_page_load(|window, _payload| {
             let app = window.app_handle();
@@ -860,6 +906,8 @@ mod tests {
         "send_native_notification_cmd",
         "check_for_updates_cmd",
         "install_update_cmd",
+        "ai_chat_proxy_cmd",
+        "ai_transcribe_proxy_cmd",
     ];
 
     #[test]

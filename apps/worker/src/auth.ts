@@ -15,11 +15,19 @@ export interface WorkerEnv {
   INVITE_CODE?: string;
   /** Optional feature switch for iCloud Reminders Scriptable bridge ("true" to enable, default "false") */
   ENABLE_ICLOUD_SYNC?: string;
+  /** Optional admin-configured default OpenAI-compatible AI endpoint */
+  AI_BASE_URL?: string;
+  AI_API_KEY?: string;
+  AI_MODEL?: string;
   APP_ENV?: string;
 }
 
 export function isIcloudSyncEnabled(env: WorkerEnv): boolean {
   return (env.ENABLE_ICLOUD_SYNC ?? 'false').trim().toLowerCase() === 'true';
+}
+
+export function isServerAiDefaultConfigured(env: WorkerEnv): boolean {
+  return Boolean(env.AI_BASE_URL?.trim() && env.AI_MODEL?.trim());
 }
 
 export interface AppBindings {

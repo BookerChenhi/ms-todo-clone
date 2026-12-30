@@ -9,6 +9,8 @@ fn main() {
             "send_native_notification_cmd",
             "check_for_updates_cmd",
             "install_update_cmd",
+            "ai_chat_proxy_cmd",
+            "ai_transcribe_proxy_cmd",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

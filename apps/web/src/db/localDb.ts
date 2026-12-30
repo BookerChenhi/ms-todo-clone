@@ -1,5 +1,11 @@
 import Dexie, { type Table } from 'dexie';
-import type { ListGroup, Task, TaskList } from '@todo/shared';
+import type {
+  AiConversationRecord,
+  AiMessageRecord,
+  ListGroup,
+  Task,
+  TaskList,
+} from '@todo/shared';
 
 export interface SyncMetaRecord {
   key: string;
@@ -33,6 +39,8 @@ export class TodoLocalDatabase extends Dexie {
   meta!: Table<SyncMetaRecord, string>;
   dirty!: Table<DirtyRecord, string>;
   localAttachments!: Table<LocalAttachmentRecord, string>;
+  aiConversations!: Table<AiConversationRecord, string>;
+  aiMessages!: Table<AiMessageRecord, string>;
 
   constructor(userId: string) {
     super(`ms-todo-clone-db-${userId}`);
@@ -56,6 +64,16 @@ export class TodoLocalDatabase extends Dexie {
       meta: 'key',
       dirty: 'key, kind, markedAt',
       localAttachments: 'id, taskId, updatedAt',
+    });
+    this.version(4).stores({
+      listGroups: 'id, sortOrder, updatedAt',
+      taskLists: 'id, groupId, sortOrder, updatedAt',
+      tasks: 'id, listId, sortOrder, isCompleted, isImportant, myDayDate, dueDate, updatedAt',
+      meta: 'key',
+      dirty: 'key, kind, markedAt',
+      localAttachments: 'id, taskId, updatedAt',
+      aiConversations: 'id, updatedAt',
+      aiMessages: 'id, conversationId, createdAt',
     });
   }
 }

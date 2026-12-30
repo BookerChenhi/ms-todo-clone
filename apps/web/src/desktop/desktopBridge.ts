@@ -114,6 +114,50 @@ export async function installDesktopUpdate(
   });
 }
 
+export async function desktopAiChatProxy(
+  baseUrl: string,
+  apiKey: string,
+  payloadJson: string,
+  timeoutMs = 25000,
+): Promise<string> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('Desktop IPC not available');
+  }
+  return await invoke<string>('ai_chat_proxy_cmd', {
+    baseUrl,
+    apiKey,
+    payloadJson,
+    timeoutMs,
+  });
+}
+
+export async function desktopAiTranscribeProxy(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  audioBase64: string,
+  mimeType: string,
+  fileName: string,
+  language?: string,
+  timeoutMs = 30000,
+): Promise<string> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('Desktop IPC not available');
+  }
+  return await invoke<string>('ai_transcribe_proxy_cmd', {
+    baseUrl,
+    apiKey,
+    model,
+    audioBase64,
+    mimeType,
+    fileName,
+    language: language ?? null,
+    timeoutMs,
+  });
+}
+
 export function subscribeDesktopState(cb: (state: DesktopAppState) => void): () => void {
   if (typeof window === 'undefined') return () => {};
   const handler = (ev: Event) => {

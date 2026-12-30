@@ -2,11 +2,13 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import {
   isIcloudSyncEnabled,
+  isServerAiDefaultConfigured,
   requireBridgeToken,
   requireIcloudEnabled,
   requireUserSession,
   type AppBindings,
 } from './auth.js';
+import { aiRoutes } from './routes/ai.js';
 import { attachmentRoutes } from './routes/attachments.js';
 import { authRoutes } from './routes/auth.js';
 import { bridgeRoutes } from './routes/bridge.js';
@@ -26,6 +28,8 @@ app.get('/api/health', (c) => {
     maxAttachmentBytes: 700 * 1024,
     features: {
       icloudSync: isIcloudSyncEnabled(c.env),
+      aiProxy: true,
+      aiServerDefault: isServerAiDefaultConfigured(c.env),
     },
     env: c.env.APP_ENV ?? 'development',
     timestamp: new Date().toISOString(),
@@ -35,11 +39,13 @@ app.get('/api/health', (c) => {
 app.route('/api/auth', authRoutes);
 
 app.use('/api/sync/*', requireUserSession);
+app.use('/api/ai/*', requireUserSession);
 app.use('/api/attachments', requireUserSession);
 app.use('/api/attachments/*', requireUserSession);
 app.use('/api/bridge/*', requireIcloudEnabled, requireBridgeToken);
 
 app.route('/api/sync', syncRoutes);
+app.route('/api/ai', aiRoutes);
 app.route('/api/attachments', attachmentRoutes);
 app.route('/api/bridge', bridgeRoutes);
 

@@ -6,19 +6,19 @@
 
 ---
 
-## Windows 客户端 `.exe` 直接下载（v1.2.3，闹钟级强提醒弹窗 + 防 Win+D 隐藏 + 自动更新）
+## Windows 客户端 `.exe` 直接下载（v1.3.0，全功能控制 AI 大模型助手 + 一二期合体上线）
 
-已预编译好 **云同步版** 与 **纯本地离线版** 两套 Windows 64 位安装包与便携版（均支持桌面贴纸锁定、防 `Win+D`/显示桌面隐藏、最高等级右下角强弹窗提醒、自适应壁纸配色与自动检查/一键自动更新）：
+已预编译好 **云同步版** 与 **纯本地离线版** 两套 Windows 64 位安装包与便携版（内置全功能控制 AI 大模型助手、自动降级本地 NLP、桌面贴纸锁定、防 `Win+D` 隐藏、闹钟级右下角强弹窗提醒与一键自动更新）：
 
 | 下载版本 | 特点 | GitHub 直接下载 |
 | --- | --- | --- |
-| **云同步版 — 标准安装包（推荐）** | 多端云同步（CF / 自有服务器），自动建快捷方式 | [ToDo-1.2.3-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.2.3-x64-Setup.exe) |
-| **云同步版 — 免安装便携版** | 单文件双击即用 | [ToDo-1.2.3-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.2.3-Portable-x64.exe) |
-| **纯本地离线版 — 标准安装包** | **100% 离线本机运行**，免服务器免登录，支持本地附件与 JSON 备份 | [ToDo-Local-1.2.3-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.2.3-x64-Setup.exe) |
-| **纯本地离线版 — 免安装便携版** | 纯本地离线单文件双击即用 | [ToDo-Local-1.2.3-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.2.3-Portable-x64.exe) |
+| **云同步版 — 标准安装包（推荐）** | 多端云同步（CF / 自有服务器），内置 AI 助手，自动建快捷方式 | [ToDo-1.3.0-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.3.0-x64-Setup.exe) |
+| **云同步版 — 免安装便携版** | 单文件双击即用 | [ToDo-1.3.0-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.3.0-Portable-x64.exe) |
+| **纯本地离线版 — 标准安装包** | **100% 离线本机运行**，免服务器免登录，支持直连本机 Ollama / 云端 AI 与 JSON 备份 | [ToDo-Local-1.3.0-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.3.0-x64-Setup.exe) |
+| **纯本地离线版 — 免安装便携版** | 纯本地离线单文件双击即用 | [ToDo-Local-1.3.0-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.3.0-Portable-x64.exe) |
 | **GitHub Releases 页面** | 全部历史版本、更新日志与 SHA-256 校验码 | [打开 Releases 页面](https://github.com/BookerChenhi/ms-todo-clone/releases) |
 
-> **亮点**：可在 **「账号与设置」** 直接点击开启桌面贴纸模式（或按全局快捷键 **`Ctrl + Alt + D`** / 右键托盘图标），将 To Do 贴在桌面壁纸上锁定不可移动、只能操作任务；支持中文/英文切换、多账号一键切换、子步骤点击编辑/清空自动删除与自动更新！详细用法见 [教程三：客户端使用指南](docs/GUIDE_WINDOWS_AND_IOS.md)。
+> **亮点**：按 **`Ctrl + K`** 或点击底栏切换 **`✨ AI`** 即可呼出向上弹出式 AI 对话面板，支持 DeepSeek / 通义千问 / Gemini / OpenAI / Kimi / 豆包 / 本地 Ollama，应用内 18 项人机同权操作（建任务/拆子步骤/看图建任务/今日简报/批量改期/切换视图主题/控制贴桌透明度等），大模型不通时自动降级到本地识别引擎！详细用法见 [教程三：客户端使用指南](docs/GUIDE_WINDOWS_AND_IOS.md)。
 
 ---
 

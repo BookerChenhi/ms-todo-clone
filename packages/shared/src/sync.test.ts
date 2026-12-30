@@ -1,14 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_AI_SETTINGS,
   applePriorityToImportant,
   applyDueDateMyDayRule,
+  buildOpenAiTools,
+  buildWebSearchChatExtras,
+  buildWorkspaceContextSnapshot,
   computeNextDueDate,
   extractHashtags,
   formatRecurrenceLabel,
   importantToApplePriority,
+  isDestructiveAiAction,
   mergeAppleReminderIntoTask,
   mergeTasksLww,
+  normalizeAiRecurrence,
+  normalizeAiReminderTimestamp,
   parseNaturalTaskInput,
+  parseOpenAiAssistantResponse,
   sortTasksByDueTime,
   splitTextWithHashtags,
   taskHasHashtag,
@@ -284,3 +292,201 @@ describe('@todo/shared sync, NLP & My Day rules', () => {
     ]);
   });
 });
+
+describe('AI full-control assistant engine (v1.3.0)', () => {
+  it('exposes all 18 full-control tools covering every human action', () => {
+    const tools = buildOpenAiTools();
+    const names = tools.map((t) => t.function.name);
+    expect(tools).toHaveLength(18);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'create_task',
+        'update_task',
+        'delete_task',
+        'batch_reschedule_tasks',
+        'add_substeps',
+        'update_substep',
+        'delete_substep',
+        'create_list',
+        'rename_list',
+        'delete_list',
+        'switch_view',
+        'open_task_detail',
+        'set_search_query',
+        'set_theme',
+        'set_language',
+        'trigger_sync',
+        'export_local_backup',
+        'desktop_control',
+      ]),
+    );
+    expect(isDestructiveAiAction('delete_task')).toBe(true);
+    expect(isDestructiveAiAction('delete_list')).toBe(true);
+    expect(isDestructiveAiAction('create_task')).toBe(false);
+    expect(isDestructiveAiAction('desktop_control')).toBe(false);
+  });
+
+  it('parses native OpenAI tool_calls and marks destructive actions', () => {
+    const raw = {
+      choices: [
+        {
+          message: {
+            content: '好的，已规划两项操作。',
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: {
+                  name: 'create_task',
+                  arguments: JSON.stringify({
+                    title: '提交 Q1 报告 #Work',
+                    dueDate: '2026-12-31',
+                    steps: ['整理数据', '发邮件给老板'],
+                  }),
+                },
+              },
+              {
+                id: 'call_2',
+                type: 'function',
+                function: {
+                  name: 'delete_task',
+                  arguments: JSON.stringify({ taskTitleMatch: '旧草稿' }),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const parsed = parseOpenAiAssistantResponse(raw, 'zh');
+    expect(parsed.reply).toBe('好的，已规划两项操作。');
+    expect(parsed.actions).toHaveLength(2);
+    expect(parsed.actions[0]?.type).toBe('create_task');
+    expect(parsed.actions[0]?.destructive).toBe(false);
+    expect(parsed.actions[1]?.type).toBe('delete_task');
+    expect(parsed.actions[1]?.destructive).toBe(true);
+  });
+
+  it('parses fenced ```json fallback output for local Ollama models without tool_calls', () => {
+    const raw = {
+      choices: [
+        {
+          message: {
+            content:
+              '```json\n{"reply":"已帮你切到贴桌模式并改期","actions":[{"type":"desktop_control","params":{"stickMode":true,"stickOpacity":68}},{"type":"batch_reschedule_tasks","params":{"filter":"overdue","newDueDate":"2026-12-31"}}]}\n```',
+          },
+        },
+      ],
+    };
+
+    const parsed = parseOpenAiAssistantResponse(raw, 'zh');
+    expect(parsed.reply).toBe('已帮你切到贴桌模式并改期');
+    expect(parsed.actions).toHaveLength(2);
+    expect(parsed.actions[0]?.type).toBe('desktop_control');
+    expect(parsed.actions[0]?.params.stickOpacity).toBe(68);
+    expect(parsed.actions[1]?.type).toBe('batch_reschedule_tasks');
+  });
+
+  it('normalizes AI reminder timestamps (default 17:15 for date-only) and recurrence rules', () => {
+    const localTs = normalizeAiReminderTimestamp('2026-12-30 14:30', '2026-12-30');
+    expect(localTs).not.toBeNull();
+    const d1 = new Date(localTs!);
+    expect(d1.getFullYear()).toBe(2026);
+    expect(d1.getMonth()).toBe(11);
+    expect(d1.getDate()).toBe(30);
+    expect(d1.getHours()).toBe(14);
+    expect(d1.getMinutes()).toBe(30);
+
+    const defaultTs = normalizeAiReminderTimestamp(null, '2026-12-30');
+    expect(defaultTs).not.toBeNull();
+    const d2 = new Date(defaultTs!);
+    expect(d2.getHours()).toBe(17);
+    expect(d2.getMinutes()).toBe(15);
+
+    expect(normalizeAiRecurrence({ frequency: 'weekly', interval: 2, daysOfWeek: [1, 3, 5] })).toEqual({
+      frequency: 'weekly',
+      interval: 2,
+      daysOfWeek: [1, 3, 5],
+    });
+    expect(normalizeAiRecurrence({ frequency: 'invalid' })).toBeUndefined();
+  });
+
+  it('builds compact JSON workspace context snapshot including tags and desktop state', () => {
+    const snap = JSON.parse(
+      buildWorkspaceContextSnapshot({
+        nowIso: '2026-12-30T09:00:00.000Z',
+        localDate: '2026-12-30',
+        localTime: '09:00',
+        weekday: 'Wednesday',
+        lang: 'zh',
+        isDesktop: true,
+        isLocalOfflineEdition: false,
+        desktopState: { stickMode: true, stickOpacity: 68, colorMode: 'auto' },
+        activeViewDescription: 'list:Work',
+        lists: [
+          {
+            id: 'list-work',
+            title: 'Work',
+            icon: 'list',
+            themeColor: '',
+            groupId: null,
+            isSystemDefault: false,
+            sortOrder: 0,
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+        tasks: [{ ...baseTask, listId: 'list-work', title: 'Review PR #Work' }],
+      }),
+    );
+
+    expect(snap.app.isDesktopExe).toBe(true);
+    expect(snap.app.desktopState.stickOpacity).toBe(68);
+    expect(snap.lists).toHaveLength(1);
+    expect(snap.tags).toEqual([{ tag: '#Work', count: 1 }]);
+    expect(snap.activeTasks[0].title).toBe('Review PR #Work');
+  });
+
+  it('builds provider-aware web search parameters and merges custom extraBodyJson', () => {
+    const autoExtras = buildWebSearchChatExtras(
+      {
+        ...DEFAULT_AI_SETTINGS,
+        providerId: 'qwen',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        model: 'qwen-plus',
+        webSearchEnabled: true,
+        webSearchMode: 'auto',
+        extraBodyJson: '{"thinking":{"type":"enabled"}}',
+      },
+      true,
+    );
+    expect(autoExtras.effectiveModel).toBe('qwen-plus');
+    expect(autoExtras.enable_search).toBe(true);
+    expect(autoExtras.web_search_options).toEqual({ search_context_size: 'medium' });
+    expect(autoExtras.extraBody).toEqual({ thinking: { type: 'enabled' } });
+
+    const openRouterExtras = buildWebSearchChatExtras(
+      {
+        ...DEFAULT_AI_SETTINGS,
+        providerId: 'custom',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        model: 'openai/gpt-4o-mini',
+        webSearchEnabled: true,
+        webSearchMode: 'auto',
+      },
+      true,
+    );
+    expect(openRouterExtras.effectiveModel).toBe('openai/gpt-4o-mini:online');
+    expect(openRouterExtras.enable_search).toBeUndefined();
+
+    const offExtras = buildWebSearchChatExtras(
+      { ...DEFAULT_AI_SETTINGS, model: 'deepseek-chat', webSearchEnabled: true },
+      false,
+    );
+    expect(offExtras.enable_search).toBeUndefined();
+    expect(offExtras.web_search_options).toBeUndefined();
+  });
+});
+

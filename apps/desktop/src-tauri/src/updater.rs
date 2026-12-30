@@ -197,11 +197,11 @@ fn read_windows_system_proxy() -> Option<String> {
     None
 }
 
-fn build_http_agent() -> ureq::Agent {
+pub(crate) fn build_http_agent_with_timeout(total_timeout: Duration) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(20))
-        .timeout(Duration::from_secs(25))
+        .timeout_read(total_timeout)
+        .timeout(total_timeout)
         .user_agent(&format!("ms-todo-clone-desktop/{}", current_version()));
 
     // Prefer explicit env proxy if set, otherwise auto-detect Windows system proxy (Clash/v2rayN/corporate proxy)
@@ -221,6 +221,10 @@ fn build_http_agent() -> ureq::Agent {
     }
 
     builder.build()
+}
+
+fn build_http_agent() -> ureq::Agent {
+    build_http_agent_with_timeout(Duration::from_secs(25))
 }
 
 fn find_expected_sha256(agent: &ureq::Agent, sums_url: &str, asset_name: &str) -> Option<String> {

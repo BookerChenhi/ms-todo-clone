@@ -32,6 +32,7 @@ import {
   Search16Regular,
   Settings20Regular,
   SignOut20Regular,
+  Sparkle16Regular,
   Star20Filled,
   Star20Regular,
   TextBulletListLtr20Regular,
@@ -39,22 +40,47 @@ import {
 } from '@fluentui/react-icons';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AI_PROVIDER_PRESETS,
   applyDueDateMyDayRule,
   computeNextDueDate,
   computeNextReminderAt,
   extractTaskHashtags,
   formatRecurrenceLabel,
   getLocalTodayIsoDate,
+  isDestructiveAiAction,
+  normalizeAiRecurrence,
+  normalizeAiReminderTimestamp,
   normalizeTag,
   parseNaturalTaskInput,
   sortTasksByDueTime,
   splitTextWithHashtags,
+  summarizeAiActionLabel,
   taskHasHashtag,
+  type AiAction,
+  type AiActionRecord,
+  type AiAudioClip,
+  type AiConversationRecord,
+  type AiMessageRecord,
+  type AiSettings,
+  type AiWebSearchMode,
+  type AiWorkspaceContext,
   type ServerCapabilities,
   type SmartListKey,
   type Task,
   type TaskList,
 } from '@todo/shared';
+import {
+  buildLocalDailyBriefing,
+  compressImageFileToDataUrl,
+  generateSubstepsWithAi,
+  isAiEndpointReady,
+  loadAiSettings,
+  looksLikePureQuestion,
+  saveAiSettings,
+  sendAiWorkspaceMessage,
+  testAiConnection,
+  transcribeAudioWithAi,
+} from './ai/aiClient';
 import {
   clearStoredSession,
   fetchBridgeToken,
@@ -75,6 +101,7 @@ import {
   switchToSavedAccount,
   type StoredSession,
 } from './auth/authClient';
+import { AiChatDock } from './components/AiChatDock';
 import { AuthScreen } from './components/AuthScreen';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { IS_LOCAL_OFFLINE_BUILD } from './config/appMode';
@@ -91,6 +118,7 @@ import {
   installDesktopUpdate,
   isDesktopApp,
   resampleDesktopWallpaper,
+  sendDesktopNotification,
   setDesktopColorMode,
   setDesktopStickOpacity,
   subscribeDesktopState,
@@ -294,6 +322,22 @@ function TodoWorkspace({
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncBanner, setSyncBanner] = useState<string | null>(null);
 
+  // Built-in AI Assistant state (Phase 1 + Phase 2 full-control)
+  const [aiSettings, setAiSettingsState] = useState<AiSettings>(() =>
+    loadAiSettings(session.user.id),
+  );
+  const [inputMode, setInputMode] = useState<'quick' | 'ai'>(
+    () => loadAiSettings(session.user.id).defaultInputMode,
+  );
+  const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [activeConversationId, setActiveConversationId] = useState<string>('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiTestState, setAiTestState] = useState<{
+    busy: boolean;
+    ok?: boolean;
+    message: string | null;
+  }>({ busy: false, message: null });
+
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const syncPendingRef = useRef(false);
   const userNavigatedRef = useRef(false);
@@ -434,6 +478,49 @@ function TodoWorkspace({
     [db],
     [] as Task[],
   );
+
+  const aiConversations = useLiveQuery(
+    () => db.aiConversations.orderBy('updatedAt').reverse().toArray(),
+    [db],
+    [] as AiConversationRecord[],
+  );
+
+  useEffect(() => {
+    if (!activeConversationId && aiConversations.length > 0 && aiConversations[0]) {
+      setActiveConversationId(aiConversations[0].id);
+    } else if (
+      activeConversationId &&
+      aiConversations.length > 0 &&
+      !aiConversations.some((c) => c.id === activeConversationId)
+    ) {
+      setActiveConversationId(aiConversations[0]?.id ?? '');
+    }
+  }, [activeConversationId, aiConversations]);
+
+  const aiMessages = useLiveQuery(
+    () =>
+      activeConversationId
+        ? db.aiMessages.where('conversationId').equals(activeConversationId).sortBy('createdAt')
+        : Promise.resolve([] as AiMessageRecord[]),
+    [db, activeConversationId],
+    [] as AiMessageRecord[],
+  );
+
+  // Global Ctrl+K / Cmd+K shortcut to open/focus AI Chat panel
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setInputMode('ai');
+        setAiChatOpen((prev) => !prev);
+        window.setTimeout(() => {
+          document.getElementById('input-ai-chat')?.focus();
+        }, 40);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
 
   // Default landing view on every app open: open the "Work" group automatically
   useEffect(() => {
@@ -1001,7 +1088,7 @@ function TodoWorkspace({
     ]);
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '1.2.1',
+      version: '1.3.0',
       groups: groupsData,
       lists: listsData,
       tasks: tasksData,
@@ -1125,6 +1212,933 @@ function TodoWorkspace({
       setShowCompleted(true);
     }
     setSidebarOpen(false);
+  }
+
+  function updateAiSettings(patch: Partial<AiSettings>) {
+    setAiSettingsState((prev) => {
+      const next = { ...prev, ...patch };
+      saveAiSettings(session.user.id, next);
+      return next;
+    });
+  }
+
+  const aiConfigured = useMemo(
+    () => isAiEndpointReady(aiSettings, Boolean(serverCapabilities.features.aiServerDefault)),
+    [aiSettings, serverCapabilities.features.aiServerDefault],
+  );
+
+  async function handleTestAiConnection() {
+    setAiTestState({ busy: true, message: null });
+    const res = await testAiConnection(
+      aiSettings,
+      session.token,
+      Boolean(serverCapabilities.features.aiServerDefault),
+    );
+    setAiTestState({
+      busy: false,
+      ok: res.ok,
+      message: res.ok
+        ? lang === 'en'
+          ? `Connected (${res.latencyMs}ms): ${res.message}`
+          : `连接成功（${res.latencyMs}ms）：${res.message}`
+        : `${lang === 'en' ? 'Failed' : '连接失败'} (${res.latencyMs}ms): ${res.message}`,
+    });
+  }
+
+  function buildAiWorkspaceContext(): AiWorkspaceContext {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const weekday = new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-CN', {
+      weekday: 'long',
+    }).format(now);
+    const activeViewDescription =
+      activeView.kind === 'smart'
+        ? `smart:${activeView.key} (${currentHeader.title})`
+        : activeView.kind === 'tag'
+          ? `tag:${activeView.tag}`
+          : `list:${currentHeader.title} (${activeView.listId})`;
+
+    return {
+      nowIso: now.toISOString(),
+      localDate: today,
+      localTime: `${hh}:${mm}`,
+      weekday,
+      lang,
+      isDesktop: isDesktopApp(),
+      isLocalOfflineEdition: IS_LOCAL_OFFLINE_BUILD,
+      desktopState: desktopState
+        ? {
+            stickMode: desktopState.stickMode,
+            stickOpacity: desktopState.stickOpacity,
+            colorMode: desktopState.colorMode,
+          }
+        : null,
+      activeViewDescription,
+      lists,
+      tasks: allTasks,
+    };
+  }
+
+  async function ensureAiConversation(seedTitle: string): Promise<string> {
+    if (activeConversationId) {
+      const existing = await db.aiConversations.get(activeConversationId);
+      if (existing) {
+        await db.aiConversations.update(existing.id, { updatedAt: new Date().toISOString() });
+        return existing.id;
+      }
+    }
+    const now = new Date().toISOString();
+    const cleanTitle = seedTitle.replace(/\s+/g, ' ').trim().slice(0, 28) || (lang === 'en' ? 'New chat' : '新对话');
+    const conv: AiConversationRecord = {
+      id: `conv-${crypto.randomUUID()}`,
+      title: cleanTitle,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.aiConversations.put(conv);
+    setActiveConversationId(conv.id);
+    return conv.id;
+  }
+
+  function handleNewAiConversation() {
+    const now = new Date().toISOString();
+    const conv: AiConversationRecord = {
+      id: `conv-${crypto.randomUUID()}`,
+      title: lang === 'en' ? `Chat ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `新对话 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    void db.aiConversations.put(conv).then(() => setActiveConversationId(conv.id));
+  }
+
+  function handleClearAiConversation() {
+    if (!activeConversationId) return;
+    const convId = activeConversationId;
+    void db.transaction('rw', [db.aiMessages, db.aiConversations], async () => {
+      await db.aiMessages.where('conversationId').equals(convId).delete();
+      await db.aiConversations.delete(convId);
+    }).then(() => {
+      setActiveConversationId('');
+      showToast(lang === 'en' ? 'Cleared AI chat history' : '已清空当前 AI 对话记录');
+    });
+  }
+
+  async function executeAiAction(action: AiAction): Promise<{ ok: boolean; message: string }> {
+    const p = action.params ?? {};
+    const str = (key: string): string => (typeof p[key] === 'string' ? p[key].trim() : '');
+    const boolOpt = (key: string): boolean | undefined =>
+      typeof p[key] === 'boolean' ? p[key] : undefined;
+
+    const liveLists = (await db.taskLists.toArray()).filter((l) => l.deletedAt === null);
+    const liveTasks = (await db.tasks.toArray()).filter((t) => t.deletedAt === null);
+
+    const resolveList = (listId?: string, listName?: string): TaskList | undefined => {
+      if (listId) {
+        const byId = liveLists.find((l) => l.id === listId);
+        if (byId) return byId;
+      }
+      if (listName) {
+        const q = listName.trim().toLowerCase();
+        return (
+          liveLists.find((l) => l.title.trim().toLowerCase() === q) ??
+          liveLists.find((l) => l.title.trim().toLowerCase().includes(q))
+        );
+      }
+      return undefined;
+    };
+
+    const resolveTask = (taskId?: string, match?: string): Task | undefined => {
+      if (taskId) {
+        const byId = liveTasks.find((t) => t.id === taskId);
+        if (byId) return byId;
+      }
+      if (match) {
+        const q = match.trim().toLowerCase();
+        return (
+          liveTasks.find((t) => t.title.trim().toLowerCase() === q) ??
+          liveTasks.find((t) => !t.isCompleted && t.title.toLowerCase().includes(q)) ??
+          liveTasks.find((t) => t.title.toLowerCase().includes(q))
+        );
+      }
+      return undefined;
+    };
+
+    const now = new Date().toISOString();
+
+    switch (action.type) {
+      case 'create_task': {
+        const title = str('title');
+        if (!title) return { ok: false, message: '缺少任务标题' };
+
+        const targetList =
+          resolveList(str('listId'), str('listName')) ??
+          (activeView.kind === 'list' ? liveLists.find((l) => l.id === activeView.listId) : undefined);
+        const targetListId = targetList?.id ?? defaultListId;
+
+        const dueDate =
+          typeof p.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate.trim())
+            ? p.dueDate.trim()
+            : null;
+        const reminderAt =
+          typeof p.reminderAt === 'string'
+            ? normalizeAiReminderTimestamp(p.reminderAt, dueDate)
+            : dueDate
+              ? normalizeAiReminderTimestamp(null, dueDate)
+              : null;
+
+        if (reminderAt && notifPerm === 'default') {
+          const perm = await requestNotificationPermission();
+          setNotifPerm(perm);
+        }
+
+        const wantMyDay = boolOpt('addToMyDay');
+        const baseMyDay =
+          wantMyDay === true
+            ? today
+            : activeView.kind === 'smart' && activeView.key === 'my-day'
+              ? today
+              : null;
+        const myDayDate = applyDueDateMyDayRule(null, dueDate, baseMyDay, today);
+        const recurrence = normalizeAiRecurrence(p.recurrence) ?? null;
+        const taskId = `task-${crypto.randomUUID()}`;
+        const rawSteps = Array.isArray(p.steps)
+          ? p.steps.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : [];
+
+        const task: Task = {
+          id: taskId,
+          listId: targetListId,
+          title,
+          notes: str('notes'),
+          isCompleted: false,
+          completedAt: null,
+          isImportant: boolOpt('isImportant') ?? (activeView.kind === 'smart' && activeView.key === 'important'),
+          myDayDate,
+          dueDate,
+          dueHasTime: Boolean(typeof p.reminderAt === 'string' && p.reminderAt.trim()),
+          reminderAt,
+          recurrence,
+          steps: rawSteps.map((s, idx) => ({
+            id: `step-${crypto.randomUUID()}`,
+            taskId,
+            title: s.trim(),
+            isCompleted: false,
+            sortOrder: idx,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+          })),
+          attachments: [],
+          sortOrder: liveTasks.length,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        };
+
+        await db.tasks.put(task);
+        await markEntityDirty(db, 'task', task.id);
+        triggerImmediateSync();
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Created "${task.title}"`
+              : `已创建任务「${task.title}」${targetList ? `（${targetList.title}）` : ''}`,
+        };
+      }
+
+      case 'update_task': {
+        const target = resolveTask(str('taskId'), str('taskTitleMatch') || str('title'));
+        if (!target) {
+          return {
+            ok: false,
+            message: lang === 'en' ? 'Matching task not found' : '未找到匹配的任务',
+          };
+        }
+
+        const wantComplete = boolOpt('isCompleted');
+        if (wantComplete === true && !target.isCompleted && target.recurrence) {
+          await handleToggleComplete(target);
+          return {
+            ok: true,
+            message:
+              lang === 'en'
+                ? `Completed recurring "${target.title}" and scheduled next occurrence`
+                : `已完成循环任务「${target.title}」并生成下一次排期`,
+          };
+        }
+
+        const patch: Partial<Task> = {};
+        if (typeof p.title === 'string' && p.title.trim()) patch.title = p.title.trim();
+        if (typeof p.notes === 'string') patch.notes = p.notes;
+        if (p.dueDate === null) {
+          patch.dueDate = null;
+        } else if (typeof p.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate.trim())) {
+          patch.dueDate = p.dueDate.trim();
+        }
+        if (p.reminderAt === null) {
+          patch.reminderAt = null;
+        } else if (typeof p.reminderAt === 'string' && p.reminderAt.trim()) {
+          patch.reminderAt = normalizeAiReminderTimestamp(
+            p.reminderAt,
+            patch.dueDate !== undefined ? patch.dueDate : target.dueDate,
+          );
+          patch.dueHasTime = true;
+        }
+        if (boolOpt('isImportant') !== undefined) patch.isImportant = boolOpt('isImportant');
+        if (wantComplete !== undefined) {
+          patch.isCompleted = wantComplete;
+          patch.completedAt = wantComplete ? now : null;
+          if (wantComplete) playCompletionDing();
+        }
+        if (boolOpt('addToMyDay') !== undefined) {
+          patch.myDayDate = boolOpt('addToMyDay') ? today : null;
+        }
+        if (typeof p.listName === 'string' && p.listName.trim()) {
+          const dest = resolveList(undefined, p.listName);
+          if (dest) patch.listId = dest.id;
+        }
+        if (p.recurrence !== undefined) {
+          patch.recurrence = p.recurrence === null ? null : normalizeAiRecurrence(p.recurrence);
+        }
+
+        await updateTask(target, patch);
+        return {
+          ok: true,
+          message: lang === 'en' ? `Updated "${target.title}"` : `已更新任务「${target.title}」`,
+        };
+      }
+
+      case 'delete_task': {
+        const target = resolveTask(str('taskId'), str('taskTitleMatch'));
+        if (!target) {
+          return {
+            ok: false,
+            message: lang === 'en' ? 'Matching task not found' : '未找到要删除的任务',
+          };
+        }
+        await handleDeleteTask(target);
+        return {
+          ok: true,
+          message: lang === 'en' ? `Deleted "${target.title}"` : `已删除任务「${target.title}」`,
+        };
+      }
+
+      case 'batch_reschedule_tasks': {
+        const filter = str('filter');
+        const newDueDate = str('newDueDate');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(newDueDate)) {
+          return { ok: false, message: '无效的新截止日期格式（需要 YYYY-MM-DD）' };
+        }
+        const newReminderTime = str('newReminderTime');
+        const listName = str('listName');
+        const tag = str('tag');
+
+        const matched = liveTasks.filter((t) => {
+          if (t.isCompleted) return false;
+          if (filter === 'overdue') return Boolean(t.dueDate && t.dueDate < today);
+          if (filter === 'today_active') return t.dueDate === today || t.myDayDate === today;
+          if (filter === 'list' && listName) {
+            const l = resolveList(undefined, listName);
+            return Boolean(l && t.listId === l.id);
+          }
+          if (filter === 'tag' && tag) {
+            return taskHasHashtag(t, tag.startsWith('#') ? tag : `#${tag}`);
+          }
+          return false;
+        });
+
+        if (matched.length === 0) {
+          return {
+            ok: true,
+            message: lang === 'en' ? 'No matching active tasks to reschedule' : '没有符合条件的未完成任务',
+          };
+        }
+
+        const updatedTasks: Task[] = matched.map((t) => {
+          const nextMyDay = applyDueDateMyDayRule(t.dueDate, newDueDate, t.myDayDate, today);
+          const nextReminder = newReminderTime
+            ? normalizeAiReminderTimestamp(`${newDueDate} ${newReminderTime}`, newDueDate)
+            : t.reminderAt
+              ? computeNextReminderAt(t.reminderAt, newDueDate)
+              : normalizeAiReminderTimestamp(null, newDueDate);
+          return {
+            ...t,
+            dueDate: newDueDate,
+            myDayDate: nextMyDay,
+            reminderAt: nextReminder,
+            updatedAt: now,
+          };
+        });
+
+        await db.tasks.bulkPut(updatedTasks);
+        await markEntitiesDirty(
+          db,
+          updatedTasks.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+        );
+        triggerImmediateSync();
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Rescheduled ${updatedTasks.length} task(s) to ${newDueDate}`
+              : `已将 ${updatedTasks.length} 条任务批量改期至 ${newDueDate}`,
+        };
+      }
+
+      case 'add_substeps': {
+        const target = resolveTask(str('taskId'), str('taskTitleMatch'));
+        const rawSteps = Array.isArray(p.steps)
+          ? p.steps.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : [];
+        if (!target || rawSteps.length === 0) {
+          return { ok: false, message: '未找到目标任务或子步骤为空' };
+        }
+        const baseOrder = target.steps.length;
+        const added = rawSteps.map((title, idx) => ({
+          id: `step-${crypto.randomUUID()}`,
+          taskId: target.id,
+          title: title.trim(),
+          isCompleted: false,
+          sortOrder: baseOrder + idx,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        }));
+        await updateTask(target, { steps: [...target.steps, ...added] });
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Added ${added.length} substep(s) to "${target.title}"`
+              : `已为「${target.title}」添加 ${added.length} 个子步骤`,
+        };
+      }
+
+      case 'update_substep': {
+        const target = resolveTask(str('taskId'), str('taskTitleMatch'));
+        if (!target) return { ok: false, message: '未找到目标任务' };
+        const activeSteps = target.steps.filter((s) => s.deletedAt === null);
+        const stepIdx = typeof p.stepIndex === 'number' ? p.stepIndex : -1;
+        const matchStr = str('stepTitleMatch').toLowerCase();
+        const stepTarget =
+          (stepIdx >= 0 && activeSteps[stepIdx]) ||
+          (matchStr ? activeSteps.find((s) => s.title.toLowerCase().includes(matchStr)) : undefined);
+        if (!stepTarget) return { ok: false, message: '未找到匹配的子步骤' };
+
+        const newTitle = str('newTitle');
+        const nextDone = boolOpt('isCompleted');
+        const nextSteps = target.steps.map((s) =>
+          s.id === stepTarget.id
+            ? {
+                ...s,
+                title: newTitle || s.title,
+                isCompleted: nextDone !== undefined ? nextDone : s.isCompleted,
+                updatedAt: now,
+              }
+            : s,
+        );
+        await updateTask(target, { steps: nextSteps });
+        return {
+          ok: true,
+          message: lang === 'en' ? `Updated substep "${stepTarget.title}"` : `已更新子步骤「${stepTarget.title}」`,
+        };
+      }
+
+      case 'delete_substep': {
+        const target = resolveTask(str('taskId'), str('taskTitleMatch'));
+        if (!target) return { ok: false, message: '未找到目标任务' };
+        const activeSteps = target.steps.filter((s) => s.deletedAt === null);
+        const stepIdx = typeof p.stepIndex === 'number' ? p.stepIndex : -1;
+        const matchStr = str('stepTitleMatch').toLowerCase();
+        const stepTarget =
+          (stepIdx >= 0 && activeSteps[stepIdx]) ||
+          (matchStr ? activeSteps.find((s) => s.title.toLowerCase().includes(matchStr)) : undefined);
+        if (!stepTarget) return { ok: false, message: '未找到匹配的子步骤' };
+
+        const nextSteps = target.steps.map((s) =>
+          s.id === stepTarget.id ? { ...s, deletedAt: now, updatedAt: now } : s,
+        );
+        await updateTask(target, { steps: nextSteps });
+        return {
+          ok: true,
+          message: lang === 'en' ? `Deleted substep "${stepTarget.title}"` : `已删除子步骤「${stepTarget.title}」`,
+        };
+      }
+
+      case 'create_list': {
+        const title = str('title');
+        if (!title) return { ok: false, message: '分组名称不能为空' };
+        const existing = resolveList(undefined, title);
+        if (existing) {
+          selectView({ kind: 'list', listId: existing.id });
+          return {
+            ok: true,
+            message: lang === 'en' ? `Switched to existing group "${existing.title}"` : `分组「${existing.title}」已存在，已切换过去`,
+          };
+        }
+        const id = `list-${crypto.randomUUID()}`;
+        await db.taskLists.put({
+          id,
+          title,
+          icon: 'list',
+          themeColor: THEME_PALETTES[0].bg,
+          groupId: null,
+          isSystemDefault: false,
+          sortOrder: liveLists.length,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        });
+        await markEntityDirty(db, 'list', id);
+        selectView({ kind: 'list', listId: id });
+        triggerImmediateSync();
+        return {
+          ok: true,
+          message: lang === 'en' ? `Created group "${title}"` : `已新建分组「${title}」`,
+        };
+      }
+
+      case 'rename_list': {
+        const target = resolveList(str('listId'), str('oldTitle'));
+        const newTitle = str('newTitle');
+        if (!target || target.isSystemDefault || !newTitle) {
+          return { ok: false, message: '未找到可重命名的自定义分组' };
+        }
+        await db.taskLists.put({ ...target, title: newTitle, updatedAt: now });
+        await markEntityDirty(db, 'list', target.id);
+        triggerImmediateSync();
+        return {
+          ok: true,
+          message: lang === 'en' ? `Renamed "${target.title}" -> "${newTitle}"` : `已将分组「${target.title}」重命名为「${newTitle}」`,
+        };
+      }
+
+      case 'delete_list': {
+        const target = resolveList(str('listId'), str('title'));
+        if (!target || target.isSystemDefault) {
+          return { ok: false, message: '未找到可删除的自定义分组' };
+        }
+        const tasksInList = liveTasks.filter((t) => t.listId === target.id);
+        const deletedTasks: Task[] = tasksInList.map((t) => ({ ...t, deletedAt: now, updatedAt: now }));
+        await db.transaction('rw', [db.taskLists, db.tasks, db.dirty], async () => {
+          await db.taskLists.put({ ...target, deletedAt: now, updatedAt: now });
+          if (deletedTasks.length > 0) await db.tasks.bulkPut(deletedTasks);
+          await markEntitiesDirty(db, [
+            { kind: 'list', entityId: target.id },
+            ...deletedTasks.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+          ]);
+        });
+        if (selectedTask && selectedTask.listId === target.id) setSelectedTaskId(null);
+        if (activeView.kind === 'list' && activeView.listId === target.id) {
+          selectView({ kind: 'smart', key: 'my-day' });
+        }
+        triggerImmediateSync();
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Deleted group "${target.title}" and ${deletedTasks.length} task(s)`
+              : `已删除分组「${target.title}」及其 ${deletedTasks.length} 条任务`,
+        };
+      }
+
+      case 'switch_view': {
+        const view = str('view');
+        const target = str('target');
+        if (view === 'my-day' || view === 'important' || view === 'planned' || view === 'tasks') {
+          selectView({ kind: 'smart', key: view });
+          return { ok: true, message: lang === 'en' ? `Switched to ${view}` : `已切换视图至 ${view}` };
+        }
+        if (view === 'tag' && target) {
+          const formatted = target.startsWith('#') ? target : `#${target}`;
+          selectView({ kind: 'tag', tag: formatted });
+          return { ok: true, message: lang === 'en' ? `Opened tag ${formatted}` : `已切换至标签 ${formatted}` };
+        }
+        if (view === 'list' && target) {
+          const found = resolveList(undefined, target);
+          if (!found) return { ok: false, message: `未找到分组「${target}」` };
+          selectView({ kind: 'list', listId: found.id });
+          return { ok: true, message: lang === 'en' ? `Opened group "${found.title}"` : `已切换至分组「${found.title}」` };
+        }
+        return { ok: false, message: '无效的目标视图参数' };
+      }
+
+      case 'open_task_detail': {
+        const target = resolveTask(str('taskId'), str('taskTitleMatch'));
+        if (!target) return { ok: false, message: '未找到要打开详情的任务' };
+        setSelectedTaskId(target.id);
+        return {
+          ok: true,
+          message: lang === 'en' ? `Opened "${target.title}"` : `已打开「${target.title}」详情`,
+        };
+      }
+
+      case 'set_search_query': {
+        const q = typeof p.query === 'string' ? p.query : '';
+        setSearchQuery(q);
+        return {
+          ok: true,
+          message: q
+            ? lang === 'en'
+              ? `Filtered by "${q}"`
+              : `已搜索「${q}」`
+            : lang === 'en'
+              ? 'Cleared search filter'
+              : '已清空搜索筛选',
+        };
+      }
+
+      case 'set_theme': {
+        const themeId = str('themeId').toLowerCase();
+        const themeMap: Record<string, string> = {
+          blue: THEME_PALETTES[0].bg,
+          cobalt: THEME_PALETTES[0].bg,
+          rose: THEME_PALETTES[1].bg,
+          green: THEME_PALETTES[2].bg,
+          teal: THEME_PALETTES[2].bg,
+          purple: THEME_PALETTES[3].bg,
+          indigo: THEME_PALETTES[3].bg,
+          amber: THEME_PALETTES[4].bg,
+          terracotta: THEME_PALETTES[4].bg,
+          slate: THEME_PALETTES[5].bg,
+        };
+        const bg = themeMap[themeId];
+        if (!bg) return { ok: false, message: `未知主题：${themeId}` };
+        handleSelectTheme(bg);
+        return { ok: true, message: lang === 'en' ? `Applied theme ${themeId}` : `已切换主题为 ${themeId}` };
+      }
+
+      case 'set_language': {
+        const nextLang = str('lang') === 'en' ? 'en' : 'zh';
+        setLang(nextLang);
+        return {
+          ok: true,
+          message: nextLang === 'en' ? 'Switched language to English' : '已切换界面语言为简体中文',
+        };
+      }
+
+      case 'trigger_sync': {
+        await performSync({ silent: false });
+        return { ok: true, message: lang === 'en' ? 'Sync triggered' : '已触发云端同步' };
+      }
+
+      case 'export_local_backup': {
+        await handleExportLocalJson();
+        return { ok: true, message: lang === 'en' ? 'Exported JSON backup' : '已导出本地 JSON 备份' };
+      }
+
+      case 'desktop_control': {
+        if (!isDesktopApp()) {
+          return {
+            ok: false,
+            message:
+              lang === 'en'
+                ? 'Desktop controls are only available inside the Windows EXE app'
+                : '桌面贴纸/原生通知/更新检查仅在 Windows EXE 桌面版中可用',
+          };
+        }
+        const ops: string[] = [];
+        const wantStick = boolOpt('stickMode');
+        if (wantStick !== undefined && wantStick !== Boolean(desktopState?.stickMode)) {
+          await handleToggleDesktopStick();
+          ops.push(wantStick ? '开启桌面贴纸' : '退出桌面贴纸');
+        }
+        if (typeof p.stickOpacity === 'number' && [100, 85, 68, 45].includes(p.stickOpacity)) {
+          await handleDesktopOpacity(p.stickOpacity);
+          ops.push(`透明度 ${p.stickOpacity}%`);
+        }
+        const cm = str('colorMode');
+        if (cm === 'auto' || cm === 'dark_bg' || cm === 'light_bg') {
+          await handleDesktopColorMode(cm);
+          ops.push(`配色 ${cm}`);
+        }
+        if (boolOpt('resampleWallpaper')) {
+          await handleResampleWallpaper();
+          ops.push('重新识别壁纸');
+        }
+        if (p.sendNotification && typeof p.sendNotification === 'object') {
+          const n = p.sendNotification as { title?: string; body?: string };
+          if (n.title && n.body) {
+            const res = await sendDesktopNotification(n.title, n.body);
+            ops.push(res.ok ? '已发系统通知' : `通知失败:${res.error ?? ''}`);
+          }
+        }
+        if (boolOpt('checkUpdates')) {
+          await handleCheckForUpdates();
+          ops.push('已检查更新');
+        }
+        return {
+          ok: true,
+          message: ops.length > 0 ? ops.join(' · ') : '桌面状态未变更',
+        };
+      }
+    }
+  }
+
+  async function handleTranscribeAudioToText(clip: AiAudioClip): Promise<string> {
+    return await transcribeAudioWithAi(
+      aiSettings,
+      clip,
+      lang,
+      session.token,
+      Boolean(serverCapabilities.features.aiServerDefault),
+    );
+  }
+
+  async function handleSendAiMessage(
+    rawText: string,
+    images: string[],
+    options?: { audio?: AiAudioClip | null; webSearch?: boolean },
+  ) {
+    const text = rawText.trim();
+    const audio = options?.audio ?? null;
+    const useWebSearch = options?.webSearch ?? aiSettings.webSearchEnabled;
+    if (!text && images.length === 0 && !audio) return;
+
+    const convId = await ensureAiConversation(
+      text ||
+        (audio
+          ? lang === 'en'
+            ? 'Voice recording'
+            : '语音录音对话'
+          : lang === 'en'
+            ? 'Image task capture'
+            : '图片任务识别'),
+    );
+    const userMsg: AiMessageRecord = {
+      id: `msg-${crypto.randomUUID()}`,
+      conversationId: convId,
+      role: 'user',
+      content: text,
+      images: images.length > 0 ? images : undefined,
+      audio: audio
+        ? { dataUrl: audio.dataUrl, durationSec: audio.durationSec, format: audio.format }
+        : undefined,
+      webSearchUsed: useWebSearch || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    await db.aiMessages.put(userMsg);
+    setAiBusy(true);
+
+    try {
+      const history = await db.aiMessages
+        .where('conversationId')
+        .equals(convId)
+        .sortBy('createdAt');
+      const priorHistory = history.filter((m) => m.id !== userMsg.id);
+
+      const parsed = await sendAiWorkspaceMessage(
+        aiSettings,
+        priorHistory,
+        text,
+        images,
+        buildAiWorkspaceContext(),
+        session.token,
+        Boolean(serverCapabilities.features.aiServerDefault),
+        { audio, webSearch: useWebSearch },
+      );
+
+      // If recording was transcribed via /audio/transcriptions, append transcript onto the saved user bubble for clarity
+      if (parsed.transcribedText) {
+        const merged = text
+          ? `${text}\n🎙 ${parsed.transcribedText}`
+          : `🎙 ${parsed.transcribedText}`;
+        await db.aiMessages.update(userMsg.id, { content: merged });
+      }
+
+      const actionRecords: AiActionRecord[] = [];
+      for (const act of parsed.actions) {
+        const shouldAutoRun = aiSettings.autoExecuteSafeActions && !act.destructive;
+        if (shouldAutoRun) {
+          try {
+            const res = await executeAiAction(act);
+            actionRecords.push({
+              ...act,
+              status: res.ok ? 'applied' : 'failed',
+              resultMessage: res.message,
+            });
+          } catch (err) {
+            actionRecords.push({
+              ...act,
+              status: 'failed',
+              resultMessage: err instanceof Error ? err.message : String(err),
+            });
+          }
+        } else {
+          actionRecords.push({ ...act, status: 'pending' });
+        }
+      }
+
+      const assistantMsg: AiMessageRecord = {
+        id: `msg-${crypto.randomUUID()}`,
+        conversationId: convId,
+        role: 'assistant',
+        content: parsed.reply,
+        webSearchUsed: useWebSearch || undefined,
+        actions: actionRecords.length > 0 ? actionRecords : undefined,
+        createdAt: new Date().toISOString(),
+      };
+      await db.aiMessages.put(assistantMsg);
+      await db.aiConversations.update(convId, { updatedAt: assistantMsg.createdAt });
+    } catch (err) {
+      // Automatic Graceful Fallback to local NLP / local briefing when LLM is unconfigured, offline, or errors
+      const errReason = err instanceof Error ? err.message : String(err);
+      if (!text || looksLikePureQuestion(text)) {
+        const localBriefing = buildLocalDailyBriefing(allTasks, lists, today, lang);
+        const audioHint = audio
+          ? lang === 'en'
+            ? '\n\n(Your voice recording has been kept in chat history; configure an audio/transcription-capable AI API in Settings to parse recordings.)'
+            : '\n\n（你的这段录音已保存在上方聊天记录中；在「账号与设置 → AI 设置」填好支持音频/转写的 API 后即可识别处理。）'
+          : '';
+        const fallbackMsg: AiMessageRecord = {
+          id: `msg-${crypto.randomUUID()}`,
+          conversationId: convId,
+          role: 'assistant',
+          content:
+            lang === 'en'
+              ? `AI service unavailable (${errReason}). Switched to local summary:\n\n${localBriefing}${audioHint}`
+              : `大模型暂不可用（${errReason}），已自动降级为本地汇总：\n\n${localBriefing}${audioHint}`,
+          fallbackUsed: true,
+          createdAt: new Date().toISOString(),
+        };
+        await db.aiMessages.put(fallbackMsg);
+        await db.aiConversations.update(convId, { updatedAt: fallbackMsg.createdAt });
+      } else {
+        const nlp = parseNaturalTaskInput(text);
+        let finalTitle = nlp.cleanTitle || text;
+        if (activeView.kind === 'tag' && !taskHasHashtag({ title: finalTitle }, activeView.tag)) {
+          finalTitle = `${finalTitle} ${activeView.tag}`;
+        }
+        const dueDate =
+          nlp.dueDate ??
+          (activeView.kind === 'smart' && activeView.key === 'planned' ? today : null);
+        const reminderAt = nlp.reminderAt ?? null;
+        const targetListId = activeView.kind === 'list' ? activeView.listId : defaultListId;
+        const baseMyDay = activeView.kind === 'smart' && activeView.key === 'my-day' ? today : null;
+        const myDayDate = applyDueDateMyDayRule(null, dueDate, baseMyDay, today);
+        const now = new Date().toISOString();
+
+        const task: Task = {
+          id: `task-${crypto.randomUUID()}`,
+          listId: targetListId,
+          title: finalTitle,
+          notes: '',
+          isCompleted: false,
+          completedAt: null,
+          isImportant: activeView.kind === 'smart' && activeView.key === 'important',
+          myDayDate,
+          dueDate,
+          dueHasTime: Boolean(nlp.dueHasTime),
+          reminderAt,
+          recurrence: null,
+          steps: [],
+          attachments: [],
+          sortOrder: allTasks.length,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        };
+        await db.tasks.put(task);
+        await markEntityDirty(db, 'task', task.id);
+        triggerImmediateSync();
+
+        const fallbackAction: AiActionRecord = {
+          id: `act-fallback-${crypto.randomUUID()}`,
+          type: 'create_task',
+          label: summarizeAiActionLabel('create_task', { title: finalTitle, dueDate }, lang),
+          destructive: isDestructiveAiAction('create_task'),
+          params: { title: finalTitle, dueDate, reminderAt },
+          status: 'applied',
+          resultMessage:
+            reminderAt
+              ? `${lang === 'en' ? 'Reminder' : '提醒'} ${formatReminderLabel(reminderAt)}`
+              : lang === 'en'
+                ? 'Saved locally'
+                : '已通过本地引擎创建',
+        };
+
+        const fallbackMsg: AiMessageRecord = {
+          id: `msg-${crypto.randomUUID()}`,
+          conversationId: convId,
+          role: 'assistant',
+          content:
+            lang === 'en'
+              ? `AI unavailable (${errReason}). Automatically fell back to local date/reminder parser and created your task.`
+              : `大模型暂不可用（${errReason}），已自动降级到本地识别引擎并为你创建好了任务。`,
+          actions: [fallbackAction],
+          fallbackUsed: true,
+          createdAt: new Date().toISOString(),
+        };
+        await db.aiMessages.put(fallbackMsg);
+        await db.aiConversations.update(convId, { updatedAt: fallbackMsg.createdAt });
+      }
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  async function handleApplyPendingActions(messageId: string, actionIds: string[]) {
+    const msg = await db.aiMessages.get(messageId);
+    if (!msg || !msg.actions) return;
+    const idSet = new Set(actionIds);
+    const updatedActions: AiActionRecord[] = [];
+    for (const act of msg.actions) {
+      if (act.status !== 'pending') {
+        updatedActions.push(act);
+        continue;
+      }
+      if (!idSet.has(act.id)) {
+        updatedActions.push({ ...act, status: 'skipped' });
+        continue;
+      }
+      try {
+        const res = await executeAiAction(act);
+        updatedActions.push({
+          ...act,
+          status: res.ok ? 'applied' : 'failed',
+          resultMessage: res.message,
+        });
+      } catch (err) {
+        updatedActions.push({
+          ...act,
+          status: 'failed',
+          resultMessage: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    await db.aiMessages.update(messageId, { actions: updatedActions });
+    showToast(lang === 'en' ? 'Applied selected AI actions' : '已执行选中的 AI 操作');
+  }
+
+  async function handleSkipPendingActions(messageId: string) {
+    const msg = await db.aiMessages.get(messageId);
+    if (!msg || !msg.actions) return;
+    const updatedActions: AiActionRecord[] = msg.actions.map((a) =>
+      a.status === 'pending' ? { ...a, status: 'skipped' } : a,
+    );
+    await db.aiMessages.update(messageId, { actions: updatedActions });
+  }
+
+  async function handleRequestDailyBriefing() {
+    setInputMode('ai');
+    setAiChatOpen(true);
+    const prompt =
+      lang === 'en'
+        ? 'Give me a concise Today Briefing: highlight overdue tasks, tasks due today, top 3 priorities, and suggest whether any overdue tasks should be rescheduled.'
+        : '请给我生成一份简洁的「今日简报」：梳理已过期、今天到期和重要的待办，给出今天建议优先处理的 Top 3，并提示是否有需要批量改期的过期项。';
+    await handleSendAiMessage(prompt, []);
+  }
+
+  async function handleAiBreakdownSubsteps(task: Task): Promise<string[]> {
+    return await generateSubstepsWithAi(
+      aiSettings,
+      task,
+      lang,
+      session.token,
+      Boolean(serverCapabilities.features.aiServerDefault),
+    );
   }
 
   function renderTaskRow(task: Task) {
@@ -1533,6 +2547,16 @@ function TodoWorkspace({
           </div>
 
           <div className="todo-main-header-actions">
+            <button
+              id="btn-header-daily-briefing"
+              type="button"
+              className="header-list-btn"
+              title={lang === 'en' ? 'AI Daily Briefing (Ctrl+K)' : '生成 AI 今日待办简报（Ctrl+K 打开 AI 对话）'}
+              onClick={() => void handleRequestDailyBriefing()}
+            >
+              <Sparkle16Regular /> {lang === 'en' ? 'Briefing' : '今日简报'}
+            </button>
+
             {activeCustomList && renamingListId !== activeCustomList.id && (
               <>
                 <button
@@ -1615,77 +2639,47 @@ function TodoWorkspace({
           )}
         </section>
 
-        {/* Bottom-Pinned Add Task Dock */}
-        <div className="add-task-dock">
-          {parsedInput && (
-            <div id="nlp-preview-bar" className="nlp-preview-bar">
-              {parsedInput.dueDate && (
-                <span className="nlp-pill">
-                  <CalendarLtr20Regular fontSize={14} />
-                  {t('nlpDetectedDue')}:{' '}
-                  {parsedInput.dueDate === today
-                    ? lang === 'en'
-                      ? 'Today (auto-added to My Day)'
-                      : '今天（自动加入我的一天）'
-                    : parsedInput.dueDate}
-                </span>
-              )}
-              {parsedInput.reminderAt && (
-                <span className="nlp-pill">
-                  <Alert16Regular />
-                  {t('nlpDetectedRemind')}: {formatReminderLabel(parsedInput.reminderAt)}
-                </span>
-              )}
-              <button
-                type="button"
-                className="nlp-pill nlp-pill-dismiss"
-                title={t('nlpIgnoreTitle')}
-                onClick={() => setNlpDismissedFor(newTaskTitle)}
-              >
-                × {lang === 'en' ? 'Ignore' : '不设日期提醒'}
-              </button>
-            </div>
-          )}
-
-          <div className="add-task-box">
-            <Add20Regular color="#2564CF" />
-            <input
-              id="input-add-task"
-              className="add-task-input"
-              type="text"
-              autoComplete="off"
-              aria-autocomplete="none"
-              autoCorrect="off"
-              spellCheck={false}
-              placeholder={t('addTaskPlaceholder')}
-              value={newTaskTitle}
-              onChange={(e) => {
-                setNewTaskTitle(e.target.value);
-                if (nlpDismissedFor && e.target.value !== nlpDismissedFor) {
-                  setNlpDismissedFor(null);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleAddTask();
-                }
-              }}
-            />
-            {newTaskTitle.trim() && (
-              <div className="add-task-tools">
-                <Button
-                  type="button"
-                  appearance="primary"
-                  size="small"
-                  onClick={() => void handleAddTask()}
-                >
-                  {lang === 'en' ? 'Add' : '添加'}
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
+        {/* Hybrid Bottom-Pinned Dock: Quick Add (Local NLP) + Upward Pop-Up Full-Control AI Chat */}
+        <AiChatDock
+          lang={lang}
+          today={today}
+          inputMode={inputMode}
+          onChangeInputMode={(mode) => {
+            setInputMode(mode);
+            if (mode === 'quick') setAiChatOpen(false);
+          }}
+          chatOpen={aiChatOpen}
+          onSetChatOpen={setAiChatOpen}
+          newTaskTitle={newTaskTitle}
+          onChangeTaskTitle={(val) => {
+            setNewTaskTitle(val);
+            if (nlpDismissedFor && val !== nlpDismissedFor) {
+              setNlpDismissedFor(null);
+            }
+          }}
+          parsedInput={parsedInput}
+          onDismissNlp={() => setNlpDismissedFor(newTaskTitle)}
+          formatReminderLabel={formatReminderLabel}
+          onQuickAddTask={() => handleAddTask()}
+          aiBusy={aiBusy}
+          aiConfigured={aiConfigured}
+          webSearchEnabled={aiSettings.webSearchEnabled}
+          onToggleWebSearch={(enabled) => updateAiSettings({ webSearchEnabled: enabled })}
+          conversations={aiConversations}
+          activeConversationId={activeConversationId}
+          messages={aiMessages}
+          onSelectConversation={(id) => setActiveConversationId(id)}
+          onNewConversation={handleNewAiConversation}
+          onClearConversation={handleClearAiConversation}
+          onOpenAiSettings={() => setSyncDialogOpen(true)}
+          onSendAiMessage={handleSendAiMessage}
+          onTranscribeAudioToText={handleTranscribeAudioToText}
+          onShowNotice={(msg) => showToast(msg, 3600)}
+          onRequestDailyBriefing={handleRequestDailyBriefing}
+          onApplyPendingActions={handleApplyPendingActions}
+          onSkipPendingActions={handleSkipPendingActions}
+          onCompressImage={compressImageFileToDataUrl}
+        />
       </main>
 
       {/* Right Task Detail Drawer */}
@@ -1710,6 +2704,7 @@ function TodoWorkspace({
           }}
           onDelete={handleDeleteTask}
           onSelectTag={(tag) => selectView({ kind: 'tag', tag })}
+          onAiBreakdownSubsteps={handleAiBreakdownSubsteps}
           onClose={() => setSelectedTaskId(null)}
         />
       )}
@@ -1953,6 +2948,291 @@ function TodoWorkspace({
                   )}
               </div>
 
+              {/* AI 大模型助手设置（支持 DeepSeek / 通义千问 / Gemini / OpenAI / Kimi / 豆包 / 本地 Ollama / 自定义） */}
+              <div
+                id="settings-ai-card"
+                style={{
+                  border: '1px solid #d7e4fb',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  background: '#f6f9ff',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Label size="small">
+                    {lang === 'en' ? '✨ AI Assistant (OpenAI-Compatible)' : '✨ AI 大模型助手设置（全功能控制）'}
+                  </Label>
+                  <span style={{ fontSize: 11, color: aiConfigured ? '#107c10' : '#a4262c', fontWeight: 600 }}>
+                    {aiConfigured
+                      ? lang === 'en'
+                        ? '● Ready'
+                        : '● 已就绪'
+                      : lang === 'en'
+                        ? '○ Not configured (Local fallback active)'
+                        : '○ 未配置（自动降级本地识别）'}
+                  </span>
+                </div>
+
+                <div style={{ fontSize: 12, color: '#505050', lineHeight: 1.5 }}>
+                  {lang === 'en'
+                    ? 'Supports DeepSeek, Qwen, Gemini, OpenAI, Kimi, Doubao, Local Ollama, or any OpenAI-compatible endpoint. Shortcut: Ctrl+K. Automatically falls back to local parser when offline.'
+                    : '支持 DeepSeek / 通义千问 / Gemini / OpenAI / Kimi / 豆包 / 本地 Ollama 等所有兼容 OpenAI 接口的模型。快捷键 Ctrl+K 唤起对话；断网或异常时自动降级到本地识别引擎。'}
+                </div>
+
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {AI_PROVIDER_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.id}
+                      size="small"
+                      appearance={aiSettings.providerId === preset.id ? 'primary' : 'secondary'}
+                      onClick={() => {
+                        updateAiSettings({
+                          providerId: preset.id,
+                          baseUrl: preset.baseUrl || aiSettings.baseUrl,
+                          model: preset.defaultModel || aiSettings.model,
+                        });
+                        setAiTestState({ busy: false, message: null });
+                      }}
+                    >
+                      {lang === 'en' ? preset.nameEn : preset.nameZh}
+                    </Button>
+                  ))}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div>
+                    <Label htmlFor="input-ai-base-url" size="small">
+                      Base URL
+                    </Label>
+                    <Input
+                      id="input-ai-base-url"
+                      size="small"
+                      autoComplete="off"
+                      placeholder="https://api.deepseek.com/v1"
+                      value={aiSettings.baseUrl}
+                      onChange={(_, data) => updateAiSettings({ baseUrl: data.value })}
+                      style={{ width: '100%', marginTop: 2 }}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="input-ai-model" size="small">
+                      Model
+                    </Label>
+                    <Input
+                      id="input-ai-model"
+                      size="small"
+                      autoComplete="off"
+                      placeholder="deepseek-chat"
+                      value={aiSettings.model}
+                      onChange={(_, data) => updateAiSettings({ model: data.value })}
+                      style={{ width: '100%', marginTop: 2 }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <Label htmlFor="input-ai-api-key" size="small">
+                    API Key
+                    {aiSettings.providerId === 'ollama'
+                      ? lang === 'en'
+                        ? ' (Optional for local Ollama)'
+                        : '（本地 Ollama 可留空）'
+                      : serverCapabilities.features.aiServerDefault
+                        ? lang === 'en'
+                          ? ' (Optional — server default configured)'
+                          : '（留空则使用服务端默认 Key）'
+                        : ''}
+                  </Label>
+                  <Input
+                    id="input-ai-api-key"
+                    size="small"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="sk-..."
+                    value={aiSettings.apiKey}
+                    onChange={(_, data) => updateAiSettings({ apiKey: data.value })}
+                    style={{ width: '100%', marginTop: 2 }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 12, color: '#605e5c' }}>
+                      {lang === 'en' ? 'Default bottom bar:' : '底栏默认模式：'}
+                    </span>
+                    <Button
+                      size="small"
+                      appearance={aiSettings.defaultInputMode === 'quick' ? 'primary' : 'secondary'}
+                      onClick={() => {
+                        updateAiSettings({ defaultInputMode: 'quick' });
+                        setInputMode('quick');
+                      }}
+                    >
+                      {lang === 'en' ? '⚡ Quick Add' : '⚡ 快速记事'}
+                    </Button>
+                    <Button
+                      size="small"
+                      appearance={aiSettings.defaultInputMode === 'ai' ? 'primary' : 'secondary'}
+                      onClick={() => {
+                        updateAiSettings({ defaultInputMode: 'ai' });
+                        setInputMode('ai');
+                      }}
+                    >
+                      {lang === 'en' ? '✨ AI Chat' : '✨ AI 对话'}
+                    </Button>
+                  </div>
+                </div>
+
+                <Switch
+                  id="switch-ai-auto-exec"
+                  checked={aiSettings.autoExecuteSafeActions}
+                  onChange={(_, data) => updateAiSettings({ autoExecuteSafeActions: data.checked })}
+                  label={
+                    lang === 'en'
+                      ? 'Auto-execute safe actions (deletions always ask confirmation)'
+                      : '非删除操作自动执行（删除任务/分组始终需勾选确认）'
+                  }
+                />
+
+                {/* 联网搜索 + 录音/语音接口配置 */}
+                <div
+                  style={{
+                    borderTop: '1px dashed #d3dff2',
+                    paddingTop: 8,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <Switch
+                    id="switch-ai-web-search"
+                    checked={aiSettings.webSearchEnabled}
+                    onChange={(_, data) => updateAiSettings({ webSearchEnabled: data.checked })}
+                    label={
+                      lang === 'en'
+                        ? '🌐 Enable Web Search by default in AI chat'
+                        : '🌐 默认开启 API 联网搜索（也可在聊天面板顶部随时开关）'
+                    }
+                  />
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div>
+                      <Label size="small">
+                        {lang === 'en' ? 'Web Search Protocol' : '联网搜索参数协议'}
+                      </Label>
+                      <select
+                        id="select-ai-web-search-mode"
+                        className="recurrence-freq-select"
+                        style={{ width: '100%', marginTop: 2 }}
+                        value={aiSettings.webSearchMode}
+                        onChange={(e) =>
+                          updateAiSettings({ webSearchMode: e.target.value as AiWebSearchMode })
+                        }
+                      >
+                        <option value="auto">
+                          {lang === 'en'
+                            ? 'Auto (Recommended — compatible with most APIs)'
+                            : '自动兼容（推荐，适配主流厂商与中转 API）'}
+                        </option>
+                        <option value="enable_search">enable_search: true（千问/豆包/DeepSeek等）</option>
+                        <option value="openai_web_search">web_search_options（OpenAI 官方）</option>
+                        <option value="online_suffix">模型名追加 :online（OpenRouter）</option>
+                      </select>
+                    </div>
+                    <div>
+                      <Label size="small">
+                        {lang === 'en' ? 'Recording Mode' : '录音输入发送方式'}
+                      </Label>
+                      <select
+                        id="select-ai-audio-mode"
+                        className="recurrence-freq-select"
+                        style={{ width: '100%', marginTop: 2 }}
+                        value={aiSettings.audioInputMode}
+                        onChange={(e) =>
+                          updateAiSettings({
+                            audioInputMode: e.target.value as 'multimodal' | 'transcribe',
+                          })
+                        }
+                      >
+                        <option value="multimodal">
+                          {lang === 'en'
+                            ? 'Direct Audio (input_audio, auto-fallback STT)'
+                            : '多模态音频直传（推荐，不支持时自动转写兜底）'}
+                        </option>
+                        <option value="transcribe">
+                          {lang === 'en'
+                            ? 'Transcribe First (/audio/transcriptions)'
+                            : '先调语音转写接口（/audio/transcriptions）'}
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div>
+                      <Label htmlFor="input-ai-transcribe-model" size="small">
+                        {lang === 'en' ? 'Transcription Model (STT)' : '语音转写模型（录音转文字）'}
+                      </Label>
+                      <Input
+                        id="input-ai-transcribe-model"
+                        size="small"
+                        autoComplete="off"
+                        placeholder="whisper-1"
+                        value={aiSettings.transcribeModel}
+                        onChange={(_, data) => updateAiSettings({ transcribeModel: data.value })}
+                        style={{ width: '100%', marginTop: 2 }}
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="input-ai-extra-json" size="small">
+                        {lang === 'en' ? 'Extra Request JSON (Optional)' : '自定义扩展参数 JSON（可选）'}
+                      </Label>
+                      <Input
+                        id="input-ai-extra-json"
+                        size="small"
+                        autoComplete="off"
+                        placeholder='{"enable_search": true}'
+                        value={aiSettings.extraBodyJson}
+                        onChange={(_, data) => updateAiSettings({ extraBodyJson: data.value })}
+                        style={{ width: '100%', marginTop: 2 }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Button
+                    id="btn-test-ai-connection"
+                    size="small"
+                    appearance="secondary"
+                    disabled={aiTestState.busy}
+                    onClick={() => void handleTestAiConnection()}
+                  >
+                    {aiTestState.busy
+                      ? lang === 'en'
+                        ? 'Testing...'
+                        : '测试连接中...'
+                      : lang === 'en'
+                        ? 'Test AI Connection'
+                        : '测试 AI 连接'}
+                  </Button>
+                  {aiTestState.message && (
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: aiTestState.ok ? '#107c10' : '#a4262c',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {aiTestState.message}
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {/* Windows Desktop Stick Mode Controls (shown inside Windows EXE) */}
               {isDesktopApp() && (
                 <div
@@ -2066,7 +3346,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.2.3'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.0'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>

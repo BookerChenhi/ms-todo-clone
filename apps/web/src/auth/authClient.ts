@@ -130,7 +130,7 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
       deployment?: string;
       service?: string;
       maxAttachmentBytes?: number;
-      features?: { icloudSync?: boolean };
+      features?: { icloudSync?: boolean; aiProxy?: boolean; aiServerDefault?: boolean };
     };
     return {
       deployment:
@@ -144,6 +144,8 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
           : 700 * 1024,
       features: {
         icloudSync: Boolean(data.features?.icloudSync),
+        aiProxy: Boolean(data.features?.aiProxy),
+        aiServerDefault: Boolean(data.features?.aiServerDefault),
       },
     };
   } catch {

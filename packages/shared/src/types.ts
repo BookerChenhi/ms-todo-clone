@@ -148,5 +148,7 @@ export interface ServerCapabilities {
   maxAttachmentBytes: number;
   features: {
     icloudSync: boolean;
+    aiProxy?: boolean;
+    aiServerDefault?: boolean;
   };
 }

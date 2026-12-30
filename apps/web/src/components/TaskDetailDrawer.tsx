@@ -16,6 +16,7 @@ import {
   Delete20Regular,
   Dismiss16Regular,
   Dismiss20Regular,
+  Sparkle16Regular,
   Star20Filled,
   Star20Regular,
   WeatherSunny20Regular,
@@ -53,6 +54,7 @@ interface TaskDetailDrawerProps {
   onSilentCommit: (updated: Task) => Promise<void>;
   onDelete: (task: Task) => Promise<void>;
   onSelectTag?: (tag: string) => void;
+  onAiBreakdownSubsteps?: (task: Task) => Promise<string[]>;
   onClose: () => void;
 }
 
@@ -90,6 +92,7 @@ export function TaskDetailDrawer({
   onSilentCommit,
   onDelete,
   onSelectTag,
+  onAiBreakdownSubsteps,
   onClose,
 }: TaskDetailDrawerProps) {
   const [lang] = useAppLanguage();
@@ -97,6 +100,8 @@ export function TaskDetailDrawer({
 
   const [draft, setDraft] = useState<Task>(task);
   const [newStepTitle, setNewStepTitle] = useState('');
+  const [aiBreakdownBusy, setAiBreakdownBusy] = useState(false);
+  const [aiBreakdownError, setAiBreakdownError] = useState<string | null>(null);
   const [showCustomRecurrence, setShowCustomRecurrence] = useState(
     () => Boolean(task.recurrence && (task.recurrence.interval > 1 || (task.recurrence.daysOfWeek?.length ?? 0) > 0)),
   );
@@ -111,6 +116,7 @@ export function TaskDetailDrawer({
   useEffect(() => {
     setDraft(task);
     setUploadError(null);
+    setAiBreakdownError(null);
     setShowCustomRecurrence(
       Boolean(task.recurrence && (task.recurrence.interval > 1 || (task.recurrence.daysOfWeek?.length ?? 0) > 0)),
     );
@@ -180,6 +186,41 @@ export function TaskDetailDrawer({
       updatedAt: now,
     }));
     setNewStepTitle('');
+  }
+
+  async function handleAiBreakdownSteps() {
+    if (!onAiBreakdownSubsteps || aiBreakdownBusy) return;
+    setAiBreakdownBusy(true);
+    setAiBreakdownError(null);
+    try {
+      const titles = await onAiBreakdownSubsteps(draft);
+      if (titles.length === 0) return;
+      const now = new Date().toISOString();
+      const baseOrder = draft.steps.length;
+      const added = titles.map((title, idx) => ({
+        id: `step-${crypto.randomUUID()}`,
+        taskId: draft.id,
+        title,
+        isCompleted: false,
+        sortOrder: baseOrder + idx,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      }));
+      const nextTask: Task = {
+        ...draft,
+        steps: [...draft.steps, ...added],
+        updatedAt: now,
+      };
+      setDraft(nextTask);
+      await onSilentCommit(nextTask);
+    } catch (err) {
+      setAiBreakdownError(
+        err instanceof Error ? err.message : lang === 'en' ? 'AI breakdown failed' : 'AI 拆解失败',
+      );
+    } finally {
+      setAiBreakdownBusy(false);
+    }
   }
 
   function handleToggleStep(stepId: string) {
@@ -480,7 +521,7 @@ export function TaskDetailDrawer({
                     </Tooltip>
                   </div>
                 ))}
-              <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Input
                   id="input-add-step"
                   size="small"
@@ -496,9 +537,34 @@ export function TaskDetailDrawer({
                       handleAddStep();
                     }
                   }}
-                  style={{ width: '100%' }}
+                  style={{ flex: 1 }}
                 />
+                {onAiBreakdownSubsteps && (
+                  <Tooltip
+                    content={
+                      lang === 'en'
+                        ? 'Use AI to break this task into actionable substeps'
+                        : '使用 AI 将此任务自动拆解为可执行子步骤'
+                    }
+                    relationship="label"
+                  >
+                    <Button
+                      id="btn-ai-breakdown-steps"
+                      size="small"
+                      appearance="subtle"
+                      icon={aiBreakdownBusy ? <Spinner size="extra-tiny" /> : <Sparkle16Regular />}
+                      disabled={aiBreakdownBusy}
+                      onClick={() => void handleAiBreakdownSteps()}
+                      style={{ flexShrink: 0, color: '#2564cf' }}
+                    >
+                      {lang === 'en' ? 'AI Steps' : 'AI 拆解'}
+                    </Button>
+                  </Tooltip>
+                )}
               </div>
+              {aiBreakdownError && (
+                <div style={{ fontSize: 12, color: '#a4262c', marginTop: 4 }}>{aiBreakdownError}</div>
+              )}
             </div>
           </div>
 

@@ -20,6 +20,9 @@ const WEB_DIST_DIR = path.resolve(
 );
 const INVITE_CODE = (process.env.INVITE_CODE ?? '').trim();
 const ENABLE_ICLOUD_SYNC = (process.env.ENABLE_ICLOUD_SYNC ?? 'false').trim().toLowerCase() === 'true';
+const AI_BASE_URL = (process.env.AI_BASE_URL ?? '').trim();
+const AI_API_KEY = (process.env.AI_API_KEY ?? '').trim();
+const AI_MODEL = (process.env.AI_MODEL ?? '').trim();
 const MAX_ATTACHMENT_MB = Math.max(1, Number(process.env.MAX_ATTACHMENT_MB ?? '25') || 25);
 const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -90,6 +93,8 @@ app.get('/api/health', (c) => {
     maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
     features: {
       icloudSync: ENABLE_ICLOUD_SYNC,
+      aiProxy: true,
+      aiServerDefault: Boolean(AI_BASE_URL && AI_MODEL),
     },
     timestamp: new Date().toISOString(),
   });
@@ -286,6 +291,208 @@ app.delete('/api/attachments/:id', requireUserSession, (c) => {
     return c.json({ error: '附件不存在' }, 404);
   }
   return c.json({ ok: true });
+});
+
+app.post('/api/ai/chat', requireUserSession, async (c) => {
+  const body = await c.req
+    .json<{
+      baseUrl?: string;
+      apiKey?: string;
+      model?: string;
+      messages?: unknown[];
+      tools?: unknown[];
+      tool_choice?: unknown;
+      temperature?: number;
+      max_tokens?: number;
+      enable_search?: boolean;
+      web_search_options?: Record<string, unknown>;
+      extraBody?: Record<string, unknown>;
+    }>()
+    .catch(() => null);
+
+  if (!body || !Array.isArray(body.messages) || body.messages.length === 0) {
+    return c.json({ error: '缺少有效的对话消息 messages' }, 400);
+  }
+
+  const baseUrl = (body.baseUrl?.trim() || AI_BASE_URL).replace(/\/+$/, '');
+  const apiKey = (body.apiKey?.trim() || AI_API_KEY).trim();
+  const model = (body.model?.trim() || AI_MODEL).trim();
+
+  if (!baseUrl || !model) {
+    return c.json({ error: '请先在「账号与设置 → AI 模型设置」配置接口地址与模型名称' }, 400);
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    return c.json({ error: 'AI 接口地址格式无效' }, 400);
+  }
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    return c.json({ error: 'AI 接口仅支持 http/https 协议' }, 400);
+  }
+  if (parsedUrl.hostname === '169.254.169.254') {
+    return c.json({ error: '不允许访问此主机地址' }, 400);
+  }
+
+  const stripped = baseUrl
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/audio\/transcriptions$/i, '');
+  const endpoint = `${stripped}/chat/completions`;
+
+  const upstreamPayload: Record<string, unknown> = {
+    model,
+    messages: body.messages,
+    temperature: typeof body.temperature === 'number' ? body.temperature : 0.25,
+    max_tokens: typeof body.max_tokens === 'number' ? body.max_tokens : 1400,
+  };
+  if (Array.isArray(body.tools) && body.tools.length > 0) {
+    upstreamPayload.tools = body.tools;
+    upstreamPayload.tool_choice = body.tool_choice ?? 'auto';
+  }
+  if (body.enable_search === true) {
+    upstreamPayload.enable_search = true;
+  }
+  if (body.web_search_options && typeof body.web_search_options === 'object') {
+    upstreamPayload.web_search_options = body.web_search_options;
+  }
+  if (body.extraBody && typeof body.extraBody === 'object' && !Array.isArray(body.extraBody)) {
+    for (const [k, v] of Object.entries(body.extraBody)) {
+      if (k !== 'messages' && k !== 'apiKey' && k !== 'baseUrl') {
+        upstreamPayload[k] = v;
+      }
+    }
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  try {
+    const upstream = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(upstreamPayload),
+    });
+    const text = await upstream.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    if (!upstream.ok) {
+      const errObj = (parsed as { error?: { message?: string } | string } | null)?.error;
+      const errMsg =
+        errObj && typeof errObj === 'object'
+          ? (errObj.message ?? `HTTP ${upstream.status}`)
+          : typeof errObj === 'string'
+            ? errObj
+            : text.slice(0, 240) || `HTTP ${upstream.status}`;
+      return c.json({ error: `大模型接口返回错误 (${upstream.status}): ${errMsg}` }, 502);
+    }
+    if (!parsed) {
+      return c.json({ error: '大模型接口返回了非 JSON 响应' }, 502);
+    }
+    return c.json(parsed, 200);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '网络请求失败';
+    return c.json({ error: `无法连接大模型接口: ${message}` }, 502);
+  }
+});
+
+app.post('/api/ai/transcribe', requireUserSession, async (c) => {
+  const body = await c.req
+    .json<{
+      baseUrl?: string;
+      apiKey?: string;
+      model?: string;
+      audioBase64?: string;
+      mimeType?: string;
+      fileName?: string;
+      language?: string;
+    }>()
+    .catch(() => null);
+
+  if (!body?.audioBase64) {
+    return c.json({ error: '缺少音频数据 audioBase64' }, 400);
+  }
+
+  const baseUrl = (body.baseUrl?.trim() || AI_BASE_URL).replace(/\/+$/, '');
+  const apiKey = (body.apiKey?.trim() || AI_API_KEY).trim();
+  const model = (body.model?.trim() || 'whisper-1').trim();
+  if (!baseUrl) {
+    return c.json({ error: '请先配置 AI 接口地址' }, 400);
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    return c.json({ error: 'AI 语音转写接口地址格式无效' }, 400);
+  }
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    return c.json({ error: 'AI 接口仅支持 http/https 协议' }, 400);
+  }
+  if (parsedUrl.hostname === '169.254.169.254') {
+    return c.json({ error: '不允许访问此主机地址' }, 400);
+  }
+
+  const stripped = baseUrl
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/audio\/transcriptions$/i, '');
+  const endpoint = `${stripped}/audio/transcriptions`;
+
+  try {
+    const rawB64 = body.audioBase64.includes(',')
+      ? body.audioBase64.slice(body.audioBase64.indexOf(',') + 1)
+      : body.audioBase64;
+    const bytes = Buffer.from(rawB64.trim(), 'base64');
+    const mimeType = body.mimeType?.trim() || 'audio/wav';
+    const fileName = body.fileName?.trim() || 'recording.wav';
+
+    const form = new FormData();
+    form.append('file', new Blob([bytes], { type: mimeType }), fileName);
+    form.append('model', model);
+    if (body.language?.trim()) {
+      form.append('language', body.language.trim());
+    }
+
+    const headers: Record<string, string> = {};
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const upstream = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: form,
+    });
+    const text = await upstream.text();
+    let parsed: { text?: string; error?: { message?: string } | string } | null = null;
+    try {
+      parsed = JSON.parse(text) as { text?: string; error?: { message?: string } | string };
+    } catch {
+      parsed = null;
+    }
+
+    if (!upstream.ok) {
+      const errMsg =
+        parsed?.error && typeof parsed.error === 'object'
+          ? (parsed.error.message ?? `HTTP ${upstream.status}`)
+          : typeof parsed?.error === 'string'
+            ? parsed.error
+            : text.slice(0, 240) || `HTTP ${upstream.status}`;
+      return c.json({ error: `语音转写接口返回错误 (${upstream.status}): ${errMsg}` }, 502);
+    }
+
+    const transcript = typeof parsed?.text === 'string' ? parsed.text.trim() : text.trim();
+    return c.json({ text: transcript }, 200);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '音频转写失败';
+    return c.json({ error: `语音转写失败: ${message}` }, 502);
+  }
 });
 
 // Serve built PWA frontend static assets when available

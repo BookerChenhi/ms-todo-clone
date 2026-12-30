@@ -24,7 +24,9 @@
     "allow-resample-wallpaper-cmd",
     "allow-send-native-notification-cmd",
     "allow-check-for-updates-cmd",
-    "allow-install-update-cmd"
+    "allow-install-update-cmd",
+    "allow-ai-chat-proxy-cmd",
+    "allow-ai-transcribe-proxy-cmd"
   ]
 }
 
