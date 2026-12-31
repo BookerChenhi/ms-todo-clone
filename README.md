@@ -6,16 +6,16 @@
 
 ---
 
-## Windows 客户端 `.exe` 直接下载（v1.3.2，AI 空回复与思考模型全面修复 · Tavily 联网 + Deepgram 语音 + 自动更新防超时）
+## Windows 客户端 `.exe` 直接下载（v1.3.3，支持一键撤回 AI 操作 · Tavily 联网 + Deepgram 语音 + 自动更新防超时）
 
-已预编译好 **云同步版** 与 **纯本地离线版** 两套 Windows 64 位安装包与便携版（通用大模型 + 默认 Tavily 联网搜索 + 默认 Deepgram 语音识别 + 思考/多段结构化回复全面兼容与自动重试 + 贴桌防 `Win+D` 隐藏 + 闹钟级强弹窗提醒 + 双源防超时自动更新）：
+已预编译好 **云同步版** 与 **纯本地离线版** 两套 Windows 64 位安装包与便携版（通用大模型 + 默认 Tavily 联网搜索 + 默认 Deepgram 语音识别 + **AI 操作一键撤回与云同步回滚** + 贴桌防 `Win+D` 隐藏 + 闹钟级强弹窗提醒 + 双源防超时自动更新）：
 
 | 下载版本 | 特点 | GitHub 直接下载 |
 | --- | --- | --- |
-| **云同步版 — 标准安装包（推荐）** | 多端云同步（CF / 自有服务器），内置 AI/Tavily/Deepgram，自动建快捷方式 | [ToDo-1.3.2-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.3.2-x64-Setup.exe) |
-| **云同步版 — 免安装便携版** | 单文件双击即用 | [ToDo-1.3.2-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.3.2-Portable-x64.exe) |
-| **纯本地离线版 — 标准安装包** | **100% 离线本机运行**，免服务器免登录，支持直连本机 Ollama / 云端 AI / Tavily / Deepgram | [ToDo-Local-1.3.2-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.3.2-x64-Setup.exe) |
-| **纯本地离线版 — 免安装便携版** | 纯本地离线单文件双击即用 | [ToDo-Local-1.3.2-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.3.2-Portable-x64.exe) |
+| **云同步版 — 标准安装包（推荐）** | 多端云同步（CF / 自有服务器），内置 AI/撤回/Tavily/Deepgram，自动建快捷方式 | [ToDo-1.3.3-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.3.3-x64-Setup.exe) |
+| **云同步版 — 免安装便携版** | 单文件双击即用 | [ToDo-1.3.3-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-1.3.3-Portable-x64.exe) |
+| **纯本地离线版 — 标准安装包** | **100% 离线本机运行**，免服务器免登录，支持直连本机 Ollama / 云端 AI / Tavily / Deepgram | [ToDo-Local-1.3.3-x64-Setup.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.3.3-x64-Setup.exe) |
+| **纯本地离线版 — 免安装便携版** | 纯本地离线单文件双击即用 | [ToDo-Local-1.3.3-Portable-x64.exe](https://github.com/BookerChenhi/ms-todo-clone/raw/main/releases/windows/ToDo-Local-1.3.3-Portable-x64.exe) |
 | **GitHub Releases 页面** | 全部历史版本、更新日志与 SHA-256 校验码 | [打开 Releases 页面](https://github.com/BookerChenhi/ms-todo-clone/releases) |
 
 > **亮点**：按 **`Ctrl + K`** 或点击底栏 **`✨ AI`** 呼出对话面板，通用大模型接口不变，搜索默认接入 **Tavily**（兼容通用模型联网），语音默认接入 **Deepgram**（兼容通用语音接口），18 项全应用人机同权操作，断网自动降级本地 NLP！详细用法见 [教程三：客户端使用指南](docs/GUIDE_WINDOWS_AND_IOS.md)。

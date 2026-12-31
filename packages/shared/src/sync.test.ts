@@ -11,8 +11,11 @@ import {
   extractHashtags,
   formatRecurrenceLabel,
   formatTavilySearchContext,
+  getUndoableActionsInReverseOrder,
   importantToApplePriority,
+  isAiActionUndoable,
   isDestructiveAiAction,
+  isExplicitUndoCommand,
   mergeAppleReminderIntoTask,
   mergeTasksLww,
   normalizeAiRecurrence,
@@ -618,6 +621,62 @@ describe('AI full-control assistant engine (v1.3.0)', () => {
       ),
     ).toBe('更新任务「submit final report at friday 2PM」');
   });
+
+  it('orders undoable AI actions in LIFO order and detects explicit chat undo commands', () => {
+    const actions = [
+      {
+        id: 'a1',
+        type: 'create_list' as const,
+        label: '新建分组「Q1」',
+        destructive: false,
+        params: { title: 'Q1' },
+        status: 'applied' as const,
+        undoPayload: { kind: 'soft_delete_list' as const, listId: 'list-1' },
+      },
+      {
+        id: 'a2',
+        type: 'trigger_sync' as const,
+        label: '立即同步',
+        destructive: false,
+        params: {},
+        status: 'applied' as const,
+      },
+      {
+        id: 'a3',
+        type: 'create_task' as const,
+        label: '新建任务「写总结」',
+        destructive: false,
+        params: { title: '写总结' },
+        status: 'applied' as const,
+        undoPayload: { kind: 'soft_delete_tasks' as const, taskIds: ['task-9'] },
+      },
+      {
+        id: 'a4',
+        type: 'update_task' as const,
+        label: '更新任务「旧任务」',
+        destructive: false,
+        params: {},
+        status: 'undone' as const,
+        undoPayload: { kind: 'restore_tasks' as const, tasks: [baseTask] },
+      },
+    ];
+
+    expect(isAiActionUndoable(actions[0]!)).toBe(true);
+    expect(isAiActionUndoable(actions[1]!)).toBe(false);
+    expect(isAiActionUndoable(actions[3]!)).toBe(false);
+
+    const lifo = getUndoableActionsInReverseOrder(actions);
+    expect(lifo.map((a) => a.id)).toEqual(['a3', 'a1']);
+
+    expect(isExplicitUndoCommand('撤回')).toBe(true);
+    expect(isExplicitUndoCommand('撤回刚才的操作！')).toBe(true);
+    expect(isExplicitUndoCommand('撤销上一步')).toBe(true);
+    expect(isExplicitUndoCommand('undo')).toBe(true);
+    expect(isExplicitUndoCommand('undo last')).toBe(true);
+    expect(isExplicitUndoCommand('明天上午10点开会')).toBe(false);
+    expect(isExplicitUndoCommand('撤回今天到期的任务并新建一个')).toBe(false);
+  });
 });
+
 
 

@@ -334,6 +334,26 @@ html[data-desktop-stick="true"] .ai-confirm-title {{
 html[data-desktop-stick="true"] .ai-action-result {{
   color: rgba(255, 255, 255, 0.78) !important;
 }}
+html[data-desktop-stick="true"] .ai-action-item.status-undone {{
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  opacity: 0.72 !important;
+}}
+html[data-desktop-stick="true"] .ai-undo-btn,
+html[data-desktop-stick="true"] .ai-undo-all-btn {{
+  background: rgba(124, 196, 255, 0.16) !important;
+  color: #d8edff !important;
+  border-color: rgba(124, 196, 255, 0.34) !important;
+}}
+html[data-desktop-stick="true"] .ai-undone-badge {{
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: rgba(255, 255, 255, 0.78) !important;
+}}
+html[data-desktop-stick="true"] .ai-header-chip.ai-undo-header-btn {{
+  background: rgba(255, 196, 102, 0.18) !important;
+  color: #ffe2b3 !important;
+  border-color: rgba(255, 196, 102, 0.38) !important;
+}}
 html[data-desktop-stick="true"] .ai-attach-btn {{
   background: rgba(255, 255, 255, 0.14) !important;
   color: #ffffff !important;

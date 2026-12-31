@@ -3,6 +3,7 @@ import { Button } from '@fluentui/react-components';
 import {
   Add20Regular,
   Alert16Regular,
+  ArrowUndo16Regular,
   Attach16Regular,
   CalendarLtr20Regular,
   Checkmark16Regular,
@@ -18,6 +19,7 @@ import {
   Sparkle20Regular,
 } from '@fluentui/react-icons';
 import {
+  isAiActionUndoable,
   parseNaturalTaskInput,
   type AiActionRecord,
   type AiAudioClip,
@@ -71,6 +73,9 @@ interface AiChatDockProps {
   onRequestDailyBriefing: () => Promise<void>;
   onApplyPendingActions: (messageId: string, actionIds: string[]) => Promise<void>;
   onSkipPendingActions: (messageId: string) => Promise<void>;
+  onUndoAiAction: (messageId: string, actionId: string) => Promise<void>;
+  onUndoAiMessageActions: (messageId: string) => Promise<void>;
+  onUndoLastAiTurn: () => Promise<void>;
   onCompressImage: (file: File) => Promise<string>;
 }
 
@@ -110,6 +115,9 @@ export function AiChatDock({
   onRequestDailyBriefing,
   onApplyPendingActions,
   onSkipPendingActions,
+  onUndoAiAction,
+  onUndoAiMessageActions,
+  onUndoLastAiTurn,
   onCompressImage,
 }: AiChatDockProps) {
   const [aiInput, setAiInput] = useState('');
@@ -120,7 +128,11 @@ export function AiChatDock({
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [transcribingAudio, setTranscribingAudio] = useState(false);
+  const [undoingKey, setUndoingKey] = useState<string | null>(null);
   const [checkedActionIds, setCheckedActionIds] = useState<Record<string, boolean>>({});
+  const hasUndoableInConversation = messages.some(
+    (m) => m.role === 'assistant' && m.actions?.some(isAiActionUndoable),
+  );
   const feedRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dictationRef = useRef<SpeechDictationHandle | null>(null);
@@ -360,6 +372,30 @@ export function AiChatDock({
                 <Globe16Regular fontSize={13} />{' '}
                 {lang === 'en' ? (webSearchEnabled ? 'Web ON' : 'Web') : webSearchEnabled ? '联网已开' : '联网搜索'}
               </button>
+              {hasUndoableInConversation && (
+                <button
+                  id="btn-ai-undo-last"
+                  type="button"
+                  className="ai-header-chip ai-undo-header-btn"
+                  disabled={aiBusy || undoingKey !== null}
+                  onClick={async () => {
+                    setUndoingKey('last');
+                    try {
+                      await onUndoLastAiTurn();
+                    } finally {
+                      setUndoingKey(null);
+                    }
+                  }}
+                  title={
+                    lang === 'en'
+                      ? 'Undo the most recent AI action(s) in this chat'
+                      : '一键撤回本对话中最近一轮 AI 执行的操作'
+                  }
+                >
+                  <ArrowUndo16Regular fontSize={13} />{' '}
+                  {lang === 'en' ? 'Undo' : '撤回上次'}
+                </button>
+              )}
               <button
                 id="btn-ai-daily-brief"
                 type="button"
@@ -460,6 +496,7 @@ export function AiChatDock({
               messages.map((msg) => {
                 const pendingActions = (msg.actions ?? []).filter((a) => a.status === 'pending');
                 const settledActions = (msg.actions ?? []).filter((a) => a.status !== 'pending');
+                const undoableActions = settledActions.filter(isAiActionUndoable);
                 return (
                   <div key={msg.id} className={`ai-msg-row ${msg.role}`}>
                     <div className={`ai-msg-bubble ${msg.role}`}>
@@ -529,23 +566,81 @@ export function AiChatDock({
 
                       {settledActions.length > 0 && (
                         <div className="ai-action-list">
-                          {settledActions.map((act) => (
-                            <div key={act.id} className={`ai-action-item status-${act.status}`}>
-                              <span className="ai-action-status-icon">
-                                {act.status === 'applied'
-                                  ? '✓'
-                                  : act.status === 'failed'
-                                    ? '!'
-                                    : '–'}
-                              </span>
-                              <div className="ai-action-body">
-                                <div className="ai-action-label">{act.label}</div>
-                                {act.resultMessage && (
-                                  <div className="ai-action-result">{act.resultMessage}</div>
+                          {settledActions.map((act) => {
+                            const canUndo = isAiActionUndoable(act);
+                            const actionKey = `${msg.id}:${act.id}`;
+                            return (
+                              <div key={act.id} className={`ai-action-item status-${act.status}`}>
+                                <span className="ai-action-status-icon">
+                                  {act.status === 'applied'
+                                    ? '✓'
+                                    : act.status === 'undone'
+                                      ? '↶'
+                                      : act.status === 'failed'
+                                        ? '!'
+                                        : '–'}
+                                </span>
+                                <div className="ai-action-body">
+                                  <div className="ai-action-label">{act.label}</div>
+                                  {act.resultMessage && (
+                                    <div className="ai-action-result">{act.resultMessage}</div>
+                                  )}
+                                </div>
+                                {canUndo && (
+                                  <button
+                                    type="button"
+                                    className="ai-undo-btn"
+                                    disabled={aiBusy || undoingKey !== null}
+                                    onClick={async () => {
+                                      setUndoingKey(actionKey);
+                                      try {
+                                        await onUndoAiAction(msg.id, act.id);
+                                      } finally {
+                                        setUndoingKey(null);
+                                      }
+                                    }}
+                                    title={lang === 'en' ? 'Undo this action' : '撤回此项操作'}
+                                  >
+                                    <ArrowUndo16Regular fontSize={12} />
+                                    {undoingKey === actionKey
+                                      ? lang === 'en'
+                                        ? '...'
+                                        : '撤回中'
+                                      : lang === 'en'
+                                        ? 'Undo'
+                                        : '撤回'}
+                                  </button>
+                                )}
+                                {act.status === 'undone' && (
+                                  <span className="ai-undone-badge">
+                                    {lang === 'en' ? 'Undone' : '已撤回'}
+                                  </span>
                                 )}
                               </div>
+                            );
+                          })}
+                          {undoableActions.length >= 2 && (
+                            <div className="ai-undo-all-row">
+                              <button
+                                type="button"
+                                className="ai-undo-all-btn"
+                                disabled={aiBusy || undoingKey !== null}
+                                onClick={async () => {
+                                  setUndoingKey(`msg:${msg.id}`);
+                                  try {
+                                    await onUndoAiMessageActions(msg.id);
+                                  } finally {
+                                    setUndoingKey(null);
+                                  }
+                                }}
+                              >
+                                <ArrowUndo16Regular fontSize={12} />
+                                {lang === 'en'
+                                  ? `Undo all (${undoableActions.length})`
+                                  : `撤回本轮全部（${undoableActions.length} 项）`}
+                              </button>
                             </div>
-                          ))}
+                          )}
                         </div>
                       )}
 

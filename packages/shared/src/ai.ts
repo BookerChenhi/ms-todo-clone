@@ -196,6 +196,35 @@ export type AiActionType =
   | 'export_local_backup'
   | 'desktop_control';
 
+export type AiActiveViewSnapshot =
+  | { kind: 'smart'; key: 'my-day' | 'important' | 'planned' | 'tasks' }
+  | { kind: 'list'; listId: string }
+  | { kind: 'tag'; tag: string };
+
+export type AiActionUndoPayload =
+  | { kind: 'soft_delete_tasks'; taskIds: string[] }
+  | { kind: 'restore_tasks'; tasks: Task[]; softDeleteTaskIds?: string[] }
+  | { kind: 'soft_delete_list'; listId: string; prevView?: AiActiveViewSnapshot }
+  | {
+      kind: 'restore_lists_and_tasks';
+      lists: TaskList[];
+      tasks?: Task[];
+      prevView?: AiActiveViewSnapshot;
+    }
+  | { kind: 'restore_view'; prevView: AiActiveViewSnapshot }
+  | { kind: 'restore_selected_task'; prevSelectedTaskId: string | null }
+  | { kind: 'restore_search_query'; prevQuery: string }
+  | { kind: 'restore_theme'; viewKey: string; prevBg: string | null }
+  | { kind: 'restore_language'; prevLang: 'zh' | 'en' }
+  | {
+      kind: 'restore_desktop_state';
+      prevState: {
+        stickMode: boolean;
+        stickOpacity: number;
+        colorMode: 'auto' | 'dark_bg' | 'light_bg';
+      };
+    };
+
 export interface AiAction {
   id: string;
   type: AiActionType;
@@ -205,8 +234,40 @@ export interface AiAction {
 }
 
 export interface AiActionRecord extends AiAction {
-  status: 'pending' | 'applied' | 'skipped' | 'failed';
+  status: 'pending' | 'applied' | 'skipped' | 'failed' | 'undone';
   resultMessage?: string;
+  undoPayload?: AiActionUndoPayload;
+  undoneAt?: string;
+}
+
+export function isAiActionUndoable(action: AiActionRecord): boolean {
+  return action.status === 'applied' && Boolean(action.undoPayload);
+}
+
+/**
+ * Returns undoable applied actions in reverse execution order (LIFO)
+ * so dependent multi-step mutations unwind cleanly.
+ */
+export function getUndoableActionsInReverseOrder(
+  actions: AiActionRecord[] | undefined,
+): AiActionRecord[] {
+  if (!actions || actions.length === 0) return [];
+  const result: AiActionRecord[] = [];
+  for (let i = actions.length - 1; i >= 0; i -= 1) {
+    const act = actions[i];
+    if (act && isAiActionUndoable(act)) {
+      result.push(act);
+    }
+  }
+  return result;
+}
+
+export function isExplicitUndoCommand(text: string): boolean {
+  const cleaned = text.trim().replace(/[。！!.,？?\s]+$/g, '');
+  if (!cleaned) return false;
+  return /^(撤回|撤销|撤回吧|撤销吧|撤回上一步|撤销上一步|撤回上次|撤销上次|撤回刚才的操作|撤销刚才的操作|撤回刚刚的操作|撤销刚刚的操作|撤回上次操作|撤销上次操作|撤回上一轮|撤销上一轮|撤回AI操作|撤销AI操作|帮我撤回|帮我撤销|undo|undo that|undo last|revert|revert last)$/i.test(
+    cleaned,
+  );
 }
 
 export interface AiConversationRecord {

@@ -47,7 +47,10 @@ import {
   extractTaskHashtags,
   formatRecurrenceLabel,
   getLocalTodayIsoDate,
+  getUndoableActionsInReverseOrder,
+  isAiActionUndoable,
   isDestructiveAiAction,
+  isExplicitUndoCommand,
   normalizeAiRecurrence,
   normalizeAiReminderTimestamp,
   normalizeTag,
@@ -58,6 +61,7 @@ import {
   taskHasHashtag,
   type AiAction,
   type AiActionRecord,
+  type AiActionUndoPayload,
   type AiAudioClip,
   type AiConversationRecord,
   type AiMessageRecord,
@@ -906,7 +910,7 @@ function TodoWorkspace({
     triggerImmediateSync();
   }
 
-  async function handleToggleComplete(task: Task) {
+  async function handleToggleComplete(task: Task): Promise<string | undefined> {
     const next = !task.isCompleted;
     const now = new Date().toISOString();
     if (next) {
@@ -965,13 +969,14 @@ function TodoWorkspace({
           : `已生成下一次循环任务（${nextDueDate}）`,
       );
       triggerImmediateSync();
-      return;
+      return nextTaskId;
     }
 
     await updateTask(task, {
       isCompleted: next,
       completedAt: next ? now : null,
     });
+    return undefined;
   }
 
   async function handleDeleteTask(task: Task) {
@@ -1103,7 +1108,7 @@ function TodoWorkspace({
     ]);
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '1.3.2',
+      version: '1.3.3',
       groups: groupsData,
       lists: listsData,
       tasks: tasksData,
@@ -1380,7 +1385,9 @@ function TodoWorkspace({
     });
   }
 
-  async function executeAiAction(action: AiAction): Promise<{ ok: boolean; message: string }> {
+  async function executeAiAction(
+    action: AiAction,
+  ): Promise<{ ok: boolean; message: string; undoPayload?: AiActionUndoPayload }> {
     const p = action.params ?? {};
     const str = (key: string): string => (typeof p[key] === 'string' ? p[key].trim() : '');
     const boolOpt = (key: string): boolean | undefined =>
@@ -1420,6 +1427,8 @@ function TodoWorkspace({
       return undefined;
     };
 
+    const cloneTask = (t: Task): Task => JSON.parse(JSON.stringify(t)) as Task;
+    const cloneList = (l: TaskList): TaskList => JSON.parse(JSON.stringify(l)) as TaskList;
     const now = new Date().toISOString();
 
     switch (action.type) {
@@ -1501,6 +1510,7 @@ function TodoWorkspace({
             lang === 'en'
               ? `Created "${task.title}"`
               : `已创建任务「${task.title}」${targetList ? `（${targetList.title}）` : ''}`,
+          undoPayload: { kind: 'soft_delete_tasks', taskIds: [task.id] },
         };
       }
 
@@ -1512,16 +1522,22 @@ function TodoWorkspace({
             message: lang === 'en' ? 'Matching task not found' : '未找到匹配的任务',
           };
         }
+        const prevSnapshot = cloneTask(target);
 
         const wantComplete = boolOpt('isCompleted');
         if (wantComplete === true && !target.isCompleted && target.recurrence) {
-          await handleToggleComplete(target);
+          const spawnedId = await handleToggleComplete(target);
           return {
             ok: true,
             message:
               lang === 'en'
                 ? `Completed recurring "${target.title}" and scheduled next occurrence`
                 : `已完成循环任务「${target.title}」并生成下一次排期`,
+            undoPayload: {
+              kind: 'restore_tasks',
+              tasks: [prevSnapshot],
+              softDeleteTaskIds: spawnedId ? [spawnedId] : undefined,
+            },
           };
         }
 
@@ -1612,6 +1628,7 @@ function TodoWorkspace({
             lang === 'en'
               ? `Updated "${target.title}"${changeNotes.length > 0 ? ` (${changeNotes.join(' · ')})` : ''}`
               : `已更新「${target.title}」${detailSuffix}`,
+          undoPayload: { kind: 'restore_tasks', tasks: [prevSnapshot] },
         };
       }
 
@@ -1623,10 +1640,12 @@ function TodoWorkspace({
             message: lang === 'en' ? 'Matching task not found' : '未找到要删除的任务',
           };
         }
+        const prevSnapshot = cloneTask(target);
         await handleDeleteTask(target);
         return {
           ok: true,
           message: lang === 'en' ? `Deleted "${target.title}"` : `已删除任务「${target.title}」`,
+          undoPayload: { kind: 'restore_tasks', tasks: [prevSnapshot] },
         };
       }
 
@@ -1661,6 +1680,7 @@ function TodoWorkspace({
           };
         }
 
+        const prevSnapshots = matched.map(cloneTask);
         const updatedTasks: Task[] = matched.map((t) => {
           const nextMyDay = applyDueDateMyDayRule(t.dueDate, newDueDate, t.myDayDate, today);
           const nextReminder = newReminderTime
@@ -1689,6 +1709,7 @@ function TodoWorkspace({
             lang === 'en'
               ? `Rescheduled ${updatedTasks.length} task(s) to ${newDueDate}`
               : `已将 ${updatedTasks.length} 条任务批量改期至 ${newDueDate}`,
+          undoPayload: { kind: 'restore_tasks', tasks: prevSnapshots },
         };
       }
 
@@ -1700,6 +1721,7 @@ function TodoWorkspace({
         if (!target || rawSteps.length === 0) {
           return { ok: false, message: '未找到目标任务或子步骤为空' };
         }
+        const prevSnapshot = cloneTask(target);
         const baseOrder = target.steps.length;
         const added = rawSteps.map((title, idx) => ({
           id: `step-${crypto.randomUUID()}`,
@@ -1718,6 +1740,7 @@ function TodoWorkspace({
             lang === 'en'
               ? `Added ${added.length} substep(s) to "${target.title}"`
               : `已为「${target.title}」添加 ${added.length} 个子步骤`,
+          undoPayload: { kind: 'restore_tasks', tasks: [prevSnapshot] },
         };
       }
 
@@ -1732,6 +1755,7 @@ function TodoWorkspace({
           (matchStr ? activeSteps.find((s) => s.title.toLowerCase().includes(matchStr)) : undefined);
         if (!stepTarget) return { ok: false, message: '未找到匹配的子步骤' };
 
+        const prevSnapshot = cloneTask(target);
         const newTitle = str('newTitle');
         const nextDone = boolOpt('isCompleted');
         const nextSteps = target.steps.map((s) =>
@@ -1748,6 +1772,7 @@ function TodoWorkspace({
         return {
           ok: true,
           message: lang === 'en' ? `Updated substep "${stepTarget.title}"` : `已更新子步骤「${stepTarget.title}」`,
+          undoPayload: { kind: 'restore_tasks', tasks: [prevSnapshot] },
         };
       }
 
@@ -1762,6 +1787,7 @@ function TodoWorkspace({
           (matchStr ? activeSteps.find((s) => s.title.toLowerCase().includes(matchStr)) : undefined);
         if (!stepTarget) return { ok: false, message: '未找到匹配的子步骤' };
 
+        const prevSnapshot = cloneTask(target);
         const nextSteps = target.steps.map((s) =>
           s.id === stepTarget.id ? { ...s, deletedAt: now, updatedAt: now } : s,
         );
@@ -1769,18 +1795,21 @@ function TodoWorkspace({
         return {
           ok: true,
           message: lang === 'en' ? `Deleted substep "${stepTarget.title}"` : `已删除子步骤「${stepTarget.title}」`,
+          undoPayload: { kind: 'restore_tasks', tasks: [prevSnapshot] },
         };
       }
 
       case 'create_list': {
         const title = str('title');
         if (!title) return { ok: false, message: '分组名称不能为空' };
+        const prevView = activeView;
         const existing = resolveList(undefined, title);
         if (existing) {
           selectView({ kind: 'list', listId: existing.id });
           return {
             ok: true,
             message: lang === 'en' ? `Switched to existing group "${existing.title}"` : `分组「${existing.title}」已存在，已切换过去`,
+            undoPayload: { kind: 'restore_view', prevView },
           };
         }
         const id = `list-${crypto.randomUUID()}`;
@@ -1802,6 +1831,7 @@ function TodoWorkspace({
         return {
           ok: true,
           message: lang === 'en' ? `Created group "${title}"` : `已新建分组「${title}」`,
+          undoPayload: { kind: 'soft_delete_list', listId: id, prevView },
         };
       }
 
@@ -1811,12 +1841,14 @@ function TodoWorkspace({
         if (!target || target.isSystemDefault || !newTitle) {
           return { ok: false, message: '未找到可重命名的自定义分组' };
         }
+        const prevListSnapshot = cloneList(target);
         await db.taskLists.put({ ...target, title: newTitle, updatedAt: now });
         await markEntityDirty(db, 'list', target.id);
         triggerImmediateSync();
         return {
           ok: true,
           message: lang === 'en' ? `Renamed "${target.title}" -> "${newTitle}"` : `已将分组「${target.title}」重命名为「${newTitle}」`,
+          undoPayload: { kind: 'restore_lists_and_tasks', lists: [prevListSnapshot] },
         };
       }
 
@@ -1825,7 +1857,10 @@ function TodoWorkspace({
         if (!target || target.isSystemDefault) {
           return { ok: false, message: '未找到可删除的自定义分组' };
         }
+        const prevView = activeView;
+        const prevListSnapshot = cloneList(target);
         const tasksInList = liveTasks.filter((t) => t.listId === target.id);
+        const prevTasksSnapshots = tasksInList.map(cloneTask);
         const deletedTasks: Task[] = tasksInList.map((t) => ({ ...t, deletedAt: now, updatedAt: now }));
         await db.transaction('rw', [db.taskLists, db.tasks, db.dirty], async () => {
           await db.taskLists.put({ ...target, deletedAt: now, updatedAt: now });
@@ -1846,26 +1881,45 @@ function TodoWorkspace({
             lang === 'en'
               ? `Deleted group "${target.title}" and ${deletedTasks.length} task(s)`
               : `已删除分组「${target.title}」及其 ${deletedTasks.length} 条任务`,
+          undoPayload: {
+            kind: 'restore_lists_and_tasks',
+            lists: [prevListSnapshot],
+            tasks: prevTasksSnapshots,
+            prevView,
+          },
         };
       }
 
       case 'switch_view': {
         const view = str('view');
         const target = str('target');
+        const prevView = activeView;
         if (view === 'my-day' || view === 'important' || view === 'planned' || view === 'tasks') {
           selectView({ kind: 'smart', key: view });
-          return { ok: true, message: lang === 'en' ? `Switched to ${view}` : `已切换视图至 ${view}` };
+          return {
+            ok: true,
+            message: lang === 'en' ? `Switched to ${view}` : `已切换视图至 ${view}`,
+            undoPayload: { kind: 'restore_view', prevView },
+          };
         }
         if (view === 'tag' && target) {
           const formatted = target.startsWith('#') ? target : `#${target}`;
           selectView({ kind: 'tag', tag: formatted });
-          return { ok: true, message: lang === 'en' ? `Opened tag ${formatted}` : `已切换至标签 ${formatted}` };
+          return {
+            ok: true,
+            message: lang === 'en' ? `Opened tag ${formatted}` : `已切换至标签 ${formatted}`,
+            undoPayload: { kind: 'restore_view', prevView },
+          };
         }
         if (view === 'list' && target) {
           const found = resolveList(undefined, target);
           if (!found) return { ok: false, message: `未找到分组「${target}」` };
           selectView({ kind: 'list', listId: found.id });
-          return { ok: true, message: lang === 'en' ? `Opened group "${found.title}"` : `已切换至分组「${found.title}」` };
+          return {
+            ok: true,
+            message: lang === 'en' ? `Opened group "${found.title}"` : `已切换至分组「${found.title}」`,
+            undoPayload: { kind: 'restore_view', prevView },
+          };
         }
         return { ok: false, message: '无效的目标视图参数' };
       }
@@ -1873,14 +1927,17 @@ function TodoWorkspace({
       case 'open_task_detail': {
         const target = resolveTask(str('taskId'), str('taskTitleMatch'));
         if (!target) return { ok: false, message: '未找到要打开详情的任务' };
+        const prevSelectedTaskId = selectedTaskId;
         setSelectedTaskId(target.id);
         return {
           ok: true,
           message: lang === 'en' ? `Opened "${target.title}"` : `已打开「${target.title}」详情`,
+          undoPayload: { kind: 'restore_selected_task', prevSelectedTaskId },
         };
       }
 
       case 'set_search_query': {
+        const prevQuery = searchQuery;
         const q = typeof p.query === 'string' ? p.query : '';
         setSearchQuery(q);
         return {
@@ -1892,6 +1949,7 @@ function TodoWorkspace({
             : lang === 'en'
               ? 'Cleared search filter'
               : '已清空搜索筛选',
+          undoPayload: { kind: 'restore_search_query', prevQuery },
         };
       }
 
@@ -1911,16 +1969,23 @@ function TodoWorkspace({
         };
         const bg = themeMap[themeId];
         if (!bg) return { ok: false, message: `未知主题：${themeId}` };
+        const prevBg = viewThemes[currentViewKey] ?? null;
         handleSelectTheme(bg);
-        return { ok: true, message: lang === 'en' ? `Applied theme ${themeId}` : `已切换主题为 ${themeId}` };
+        return {
+          ok: true,
+          message: lang === 'en' ? `Applied theme ${themeId}` : `已切换主题为 ${themeId}`,
+          undoPayload: { kind: 'restore_theme', viewKey: currentViewKey, prevBg },
+        };
       }
 
       case 'set_language': {
+        const prevLang = lang;
         const nextLang = str('lang') === 'en' ? 'en' : 'zh';
         setLang(nextLang);
         return {
           ok: true,
           message: nextLang === 'en' ? 'Switched language to English' : '已切换界面语言为简体中文',
+          undoPayload: { kind: 'restore_language', prevLang },
         };
       }
 
@@ -1944,20 +2009,31 @@ function TodoWorkspace({
                 : '桌面贴纸/原生通知/更新检查仅在 Windows EXE 桌面版中可用',
           };
         }
+        const prevDesktopState = desktopState
+          ? {
+              stickMode: Boolean(desktopState.stickMode),
+              stickOpacity: desktopState.stickOpacity,
+              colorMode: desktopState.colorMode,
+            }
+          : null;
+        let desktopStateMutated = false;
         const ops: string[] = [];
         const wantStick = boolOpt('stickMode');
         if (wantStick !== undefined && wantStick !== Boolean(desktopState?.stickMode)) {
           await handleToggleDesktopStick();
           ops.push(wantStick ? '开启桌面贴纸' : '退出桌面贴纸');
+          desktopStateMutated = true;
         }
         if (typeof p.stickOpacity === 'number' && [100, 85, 68, 45].includes(p.stickOpacity)) {
           await handleDesktopOpacity(p.stickOpacity);
           ops.push(`透明度 ${p.stickOpacity}%`);
+          desktopStateMutated = true;
         }
         const cm = str('colorMode');
         if (cm === 'auto' || cm === 'dark_bg' || cm === 'light_bg') {
           await handleDesktopColorMode(cm);
           ops.push(`配色 ${cm}`);
+          desktopStateMutated = true;
         }
         if (boolOpt('resampleWallpaper')) {
           await handleResampleWallpaper();
@@ -1977,9 +2053,288 @@ function TodoWorkspace({
         return {
           ok: true,
           message: ops.length > 0 ? ops.join(' · ') : '桌面状态未变更',
+          undoPayload:
+            desktopStateMutated && prevDesktopState
+              ? { kind: 'restore_desktop_state', prevState: prevDesktopState }
+              : undefined,
         };
       }
     }
+  }
+
+  async function executeUndoPayload(
+    payload: AiActionUndoPayload,
+  ): Promise<{ ok: boolean; message: string }> {
+    const now = new Date().toISOString();
+    switch (payload.kind) {
+      case 'soft_delete_tasks': {
+        const targets: Task[] = [];
+        for (const id of payload.taskIds) {
+          const existing = await db.tasks.get(id);
+          if (existing && existing.deletedAt === null) {
+            targets.push({ ...existing, deletedAt: now, updatedAt: now });
+          }
+        }
+        if (targets.length > 0) {
+          await db.transaction('rw', [db.tasks, db.dirty], async () => {
+            await db.tasks.bulkPut(targets);
+            await markEntitiesDirty(
+              db,
+              targets.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+            );
+          });
+          if (selectedTaskId && payload.taskIds.includes(selectedTaskId)) {
+            setSelectedTaskId(null);
+          }
+          triggerImmediateSync();
+        }
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Undone: removed ${targets.length || payload.taskIds.length} created task(s)`
+              : `已撤回：移除刚创建的 ${targets.length || payload.taskIds.length} 条任务`,
+        };
+      }
+
+      case 'restore_tasks': {
+        const restored: Task[] = payload.tasks.map((t) => ({
+          ...t,
+          deletedAt: null,
+          updatedAt: now,
+        }));
+        const extraSoftDeleted: Task[] = [];
+        for (const delId of payload.softDeleteTaskIds ?? []) {
+          const existing = await db.tasks.get(delId);
+          if (existing && existing.deletedAt === null) {
+            extraSoftDeleted.push({ ...existing, deletedAt: now, updatedAt: now });
+          }
+        }
+        const allWrites = [...restored, ...extraSoftDeleted];
+        if (allWrites.length > 0) {
+          await db.transaction('rw', [db.tasks, db.dirty], async () => {
+            await db.tasks.bulkPut(allWrites);
+            await markEntitiesDirty(
+              db,
+              allWrites.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+            );
+          });
+          if (selectedTaskId && extraSoftDeleted.some((t) => t.id === selectedTaskId)) {
+            setSelectedTaskId(null);
+          }
+          triggerImmediateSync();
+        }
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Undone: restored ${restored.length} task(s) to previous state`
+              : `已撤回：恢复 ${restored.length} 条任务至操作前状态`,
+        };
+      }
+
+      case 'soft_delete_list': {
+        const list = await db.taskLists.get(payload.listId);
+        if (list && list.deletedAt === null) {
+          const tasksInList = (await db.tasks.toArray()).filter(
+            (t) => t.deletedAt === null && t.listId === list.id,
+          );
+          const deletedTasks = tasksInList.map((t) => ({ ...t, deletedAt: now, updatedAt: now }));
+          await db.transaction('rw', [db.taskLists, db.tasks, db.dirty], async () => {
+            await db.taskLists.put({ ...list, deletedAt: now, updatedAt: now });
+            if (deletedTasks.length > 0) await db.tasks.bulkPut(deletedTasks);
+            await markEntitiesDirty(db, [
+              { kind: 'list', entityId: list.id },
+              ...deletedTasks.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+            ]);
+          });
+          triggerImmediateSync();
+        }
+        if (payload.prevView) {
+          selectView(payload.prevView);
+        } else if (activeView.kind === 'list' && activeView.listId === payload.listId) {
+          selectView({ kind: 'smart', key: 'my-day' });
+        }
+        return {
+          ok: true,
+          message: lang === 'en' ? 'Undone: removed created group' : '已撤回：移除新建分组',
+        };
+      }
+
+      case 'restore_lists_and_tasks': {
+        const restoredLists: TaskList[] = payload.lists.map((l) => ({
+          ...l,
+          deletedAt: null,
+          updatedAt: now,
+        }));
+        const restoredTasks: Task[] = (payload.tasks ?? []).map((t) => ({
+          ...t,
+          deletedAt: null,
+          updatedAt: now,
+        }));
+        await db.transaction('rw', [db.taskLists, db.tasks, db.dirty], async () => {
+          if (restoredLists.length > 0) await db.taskLists.bulkPut(restoredLists);
+          if (restoredTasks.length > 0) await db.tasks.bulkPut(restoredTasks);
+          await markEntitiesDirty(db, [
+            ...restoredLists.map((l) => ({ kind: 'list' as const, entityId: l.id })),
+            ...restoredTasks.map((t) => ({ kind: 'task' as const, entityId: t.id })),
+          ]);
+        });
+        if (payload.prevView) {
+          selectView(payload.prevView);
+        }
+        triggerImmediateSync();
+        return {
+          ok: true,
+          message:
+            lang === 'en'
+              ? `Undone: restored ${restoredLists.length} group(s)${restoredTasks.length > 0 ? ` and ${restoredTasks.length} task(s)` : ''}`
+              : `已撤回：恢复 ${restoredLists.length} 个分组${restoredTasks.length > 0 ? `及 ${restoredTasks.length} 条任务` : ''}`,
+        };
+      }
+
+      case 'restore_view': {
+        selectView(payload.prevView);
+        return {
+          ok: true,
+          message: lang === 'en' ? 'Undone: restored previous view' : '已撤回：切回原视图',
+        };
+      }
+
+      case 'restore_selected_task': {
+        setSelectedTaskId(payload.prevSelectedTaskId);
+        return {
+          ok: true,
+          message: lang === 'en' ? 'Undone: restored task drawer' : '已撤回：恢复任务详情栏状态',
+        };
+      }
+
+      case 'restore_search_query': {
+        setSearchQuery(payload.prevQuery);
+        return {
+          ok: true,
+          message: lang === 'en' ? 'Undone: restored search filter' : '已撤回：恢复原搜索条件',
+        };
+      }
+
+      case 'restore_theme': {
+        const next = { ...viewThemes };
+        if (payload.prevBg === null) {
+          delete next[payload.viewKey];
+        } else {
+          next[payload.viewKey] = payload.prevBg;
+        }
+        setViewThemes(next);
+        try {
+          localStorage.setItem(CUSTOM_THEME_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return {
+          ok: true,
+          message: lang === 'en' ? 'Undone: restored previous theme' : '已撤回：恢复原主题配色',
+        };
+      }
+
+      case 'restore_language': {
+        setLang(payload.prevLang);
+        return {
+          ok: true,
+          message:
+            payload.prevLang === 'en'
+              ? 'Undone: switched back to English'
+              : '已撤回：已恢复为简体中文',
+        };
+      }
+
+      case 'restore_desktop_state': {
+        if (!isDesktopApp()) {
+          return { ok: false, message: '当前不在 Windows 桌面客户端中' };
+        }
+        const curStick = Boolean(desktopState?.stickMode);
+        if (curStick !== payload.prevState.stickMode) {
+          await handleToggleDesktopStick();
+        }
+        if (desktopState?.stickOpacity !== payload.prevState.stickOpacity) {
+          await handleDesktopOpacity(payload.prevState.stickOpacity);
+        }
+        if (desktopState?.colorMode !== payload.prevState.colorMode) {
+          await handleDesktopColorMode(payload.prevState.colorMode);
+        }
+        return {
+          ok: true,
+          message: lang === 'en' ? 'Undone: restored desktop settings' : '已撤回：恢复原 Windows 桌面设置',
+        };
+      }
+    }
+  }
+
+  async function handleUndoAiActions(
+    messageId: string,
+    targetActionIds?: string[],
+  ): Promise<{ undoneCount: number; labels: string[] }> {
+    const msg = await db.aiMessages.get(messageId);
+    if (!msg || !msg.actions || msg.actions.length === 0) {
+      return { undoneCount: 0, labels: [] };
+    }
+    const idFilter = targetActionIds ? new Set(targetActionIds) : null;
+    // Always execute undo in reverse order (LIFO) so dependent mutations unwind safely
+    const toUndo = getUndoableActionsInReverseOrder(msg.actions).filter(
+      (a) => !idFilter || idFilter.has(a.id),
+    );
+    if (toUndo.length === 0) {
+      showToast(lang === 'en' ? 'No undoable actions left' : '没有可撤回的操作');
+      return { undoneCount: 0, labels: [] };
+    }
+
+    const undoneMap = new Map<string, { message: string; undoneAt: string }>();
+    const labels: string[] = [];
+    for (const act of toUndo) {
+      if (!act.undoPayload) continue;
+      try {
+        const res = await executeUndoPayload(act.undoPayload);
+        if (res.ok) {
+          undoneMap.set(act.id, { message: res.message, undoneAt: new Date().toISOString() });
+          labels.push(act.label);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '撤回失败');
+      }
+    }
+
+    if (undoneMap.size > 0) {
+      const updatedActions: AiActionRecord[] = msg.actions.map((a) => {
+        const done = undoneMap.get(a.id);
+        if (!done) return a;
+        return {
+          ...a,
+          status: 'undone',
+          undoneAt: done.undoneAt,
+          resultMessage: done.message,
+        };
+      });
+      await db.aiMessages.update(messageId, { actions: updatedActions });
+      showToast(
+        lang === 'en'
+          ? `Undone ${undoneMap.size} AI action(s)`
+          : `已撤回 ${undoneMap.size} 项 AI 操作并同步`,
+      );
+    }
+    return { undoneCount: undoneMap.size, labels };
+  }
+
+  async function handleUndoLastAiTurn(): Promise<{ undoneCount: number; labels: string[] }> {
+    const convId = activeConversationId;
+    if (!convId) return { undoneCount: 0, labels: [] };
+    const msgs = await db.aiMessages.where('conversationId').equals(convId).sortBy('createdAt');
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      if (m?.role === 'assistant' && m.actions?.some(isAiActionUndoable)) {
+        return await handleUndoAiActions(m.id);
+      }
+    }
+    showToast(lang === 'en' ? 'No recent AI actions to undo' : '当前对话暂无可撤回的 AI 操作');
+    return { undoneCount: 0, labels: [] };
   }
 
   async function handleTranscribeAudioToText(clip: AiAudioClip): Promise<string> {
@@ -2035,6 +2390,33 @@ function TodoWorkspace({
         .sortBy('createdAt');
       const priorHistory = history.filter((m) => m.id !== userMsg.id);
 
+      // Instant deterministic Undo when the user types "撤回" / "撤销" / "撤回刚才的操作" / "undo"
+      if (images.length === 0 && !audio && isExplicitUndoCommand(text)) {
+        const lastUndoableMsg = [...priorHistory]
+          .reverse()
+          .find((m) => m.role === 'assistant' && m.actions?.some(isAiActionUndoable));
+        if (lastUndoableMsg) {
+          const undone = await handleUndoAiActions(lastUndoableMsg.id);
+          const replyMsg: AiMessageRecord = {
+            id: `msg-${crypto.randomUUID()}`,
+            conversationId: convId,
+            role: 'assistant',
+            content:
+              undone.undoneCount > 0
+                ? lang === 'en'
+                  ? `Undone ${undone.undoneCount} recent AI action(s):\n${undone.labels.map((l) => `• ${l}`).join('\n')}`
+                  : `已撤回最近一轮的 ${undone.undoneCount} 项 AI 操作：\n${undone.labels.map((l) => `• ${l}`).join('\n')}`
+                : lang === 'en'
+                  ? 'Nothing left to undo.'
+                  : '没有找到可撤回的操作。',
+            createdAt: new Date().toISOString(),
+          };
+          await db.aiMessages.put(replyMsg);
+          await db.aiConversations.update(convId, { updatedAt: replyMsg.createdAt });
+          return;
+        }
+      }
+
       const parsed = await sendAiWorkspaceMessage(
         aiSettings,
         priorHistory,
@@ -2065,6 +2447,7 @@ function TodoWorkspace({
               ...act,
               status: res.ok ? 'applied' : 'failed',
               resultMessage: res.message,
+              undoPayload: res.ok ? res.undoPayload : undefined,
             });
           } catch (err) {
             actionRecords.push({
@@ -2173,6 +2556,7 @@ function TodoWorkspace({
               : lang === 'en'
                 ? 'Saved locally'
                 : '已通过本地引擎创建',
+          undoPayload: { kind: 'soft_delete_tasks', taskIds: [task.id] },
         };
 
         const fallbackMsg: AiMessageRecord = {
@@ -2215,6 +2599,7 @@ function TodoWorkspace({
           ...act,
           status: res.ok ? 'applied' : 'failed',
           resultMessage: res.message,
+          undoPayload: res.ok ? res.undoPayload : undefined,
         });
       } catch (err) {
         updatedActions.push({
@@ -2794,6 +3179,15 @@ function TodoWorkspace({
           onRequestDailyBriefing={handleRequestDailyBriefing}
           onApplyPendingActions={handleApplyPendingActions}
           onSkipPendingActions={handleSkipPendingActions}
+          onUndoAiAction={async (messageId, actionId) => {
+            await handleUndoAiActions(messageId, [actionId]);
+          }}
+          onUndoAiMessageActions={async (messageId) => {
+            await handleUndoAiActions(messageId);
+          }}
+          onUndoLastAiTurn={async () => {
+            await handleUndoLastAiTurn();
+          }}
           onCompressImage={compressImageFileToDataUrl}
         />
       </main>
@@ -3724,7 +4118,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.2'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.3'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>
