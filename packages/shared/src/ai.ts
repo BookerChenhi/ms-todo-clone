@@ -261,10 +261,32 @@ export function summarizeAiActionLabel(
   type: AiActionType,
   params: Record<string, unknown>,
   lang: 'zh' | 'en' = 'zh',
+  lookup?: {
+    tasks?: Array<{ id: string; title: string }>;
+    lists?: Array<{ id: string; title: string }>;
+  },
 ): string {
   const str = (key: string): string => {
     const v = params[key];
     return typeof v === 'string' ? v.trim() : '';
+  };
+
+  const taskDisplay = (): string => {
+    const id = str('taskId');
+    if (id && lookup?.tasks) {
+      const hit = lookup.tasks.find((t) => t.id === id);
+      if (hit?.title) return hit.title;
+    }
+    return str('taskTitleMatch') || str('title') || id;
+  };
+
+  const listDisplay = (titleKey: string): string => {
+    const id = str('listId');
+    if (id && lookup?.lists) {
+      const hit = lookup.lists.find((l) => l.id === id);
+      if (hit?.title) return hit.title;
+    }
+    return str(titleKey) || id;
   };
 
   if (lang === 'en') {
@@ -272,27 +294,27 @@ export function summarizeAiActionLabel(
       case 'create_task':
         return `Create task "${str('title') || 'Untitled'}"${str('dueDate') ? ` (due ${str('dueDate')})` : ''}`;
       case 'update_task':
-        return `Update task "${str('taskTitleMatch') || str('title') || str('taskId')}"`;
+        return `Update task "${taskDisplay()}"`;
       case 'delete_task':
-        return `Delete task "${str('taskTitleMatch') || str('taskId')}"`;
+        return `Delete task "${taskDisplay()}"`;
       case 'batch_reschedule_tasks':
         return `Reschedule ${str('filter') || 'matching'} tasks to ${str('newDueDate')}`;
       case 'add_substeps':
-        return `Add ${Array.isArray(params.steps) ? params.steps.length : 0} substep(s) to "${str('taskTitleMatch') || str('taskId')}"`;
+        return `Add ${Array.isArray(params.steps) ? params.steps.length : 0} substep(s) to "${taskDisplay()}"`;
       case 'update_substep':
-        return `Update substep in "${str('taskTitleMatch') || str('taskId')}"`;
+        return `Update substep in "${taskDisplay()}"`;
       case 'delete_substep':
-        return `Delete substep in "${str('taskTitleMatch') || str('taskId')}"`;
+        return `Delete substep in "${taskDisplay()}"`;
       case 'create_list':
         return `Create group "${str('title')}"`;
       case 'rename_list':
-        return `Rename group "${str('oldTitle')}" -> "${str('newTitle')}"`;
+        return `Rename group "${listDisplay('oldTitle')}" -> "${str('newTitle')}"`;
       case 'delete_list':
-        return `Delete group "${str('title')}" and all its tasks`;
+        return `Delete group "${listDisplay('title')}" and all its tasks`;
       case 'switch_view':
         return `Switch view to ${str('target') || str('view')}`;
       case 'open_task_detail':
-        return `Open details for "${str('taskTitleMatch') || str('taskId')}"`;
+        return `Open details for "${taskDisplay()}"`;
       case 'set_search_query':
         return str('query') ? `Search "${str('query')}"` : 'Clear search filter';
       case 'set_theme':
@@ -312,27 +334,27 @@ export function summarizeAiActionLabel(
     case 'create_task':
       return `新建任务「${str('title') || '未命名'}」${str('dueDate') ? `（截止 ${str('dueDate')}）` : ''}`;
     case 'update_task':
-      return `更新任务「${str('taskTitleMatch') || str('title') || str('taskId')}」`;
+      return `更新任务「${taskDisplay()}」`;
     case 'delete_task':
-      return `删除任务「${str('taskTitleMatch') || str('taskId')}」`;
+      return `删除任务「${taskDisplay()}」`;
     case 'batch_reschedule_tasks':
       return `批量改期（${str('filter') || '筛选任务'} → ${str('newDueDate')}）`;
     case 'add_substeps':
-      return `为「${str('taskTitleMatch') || str('taskId')}」添加 ${Array.isArray(params.steps) ? params.steps.length : 0} 个子步骤`;
+      return `为「${taskDisplay()}」添加 ${Array.isArray(params.steps) ? params.steps.length : 0} 个子步骤`;
     case 'update_substep':
-      return `修改「${str('taskTitleMatch') || str('taskId')}」的子步骤`;
+      return `修改「${taskDisplay()}」的子步骤`;
     case 'delete_substep':
-      return `删除「${str('taskTitleMatch') || str('taskId')}」的子步骤`;
+      return `删除「${taskDisplay()}」的子步骤`;
     case 'create_list':
       return `新建分组「${str('title')}」`;
     case 'rename_list':
-      return `重命名分组「${str('oldTitle')}」→「${str('newTitle')}」`;
+      return `重命名分组「${listDisplay('oldTitle')}」→「${str('newTitle')}」`;
     case 'delete_list':
-      return `删除分组「${str('title')}」及其全部任务`;
+      return `删除分组「${listDisplay('title')}」及其全部任务`;
     case 'switch_view':
       return `切换视图至「${str('target') || str('view')}」`;
     case 'open_task_detail':
-      return `打开任务详情「${str('taskTitleMatch') || str('taskId')}」`;
+      return `打开任务详情「${taskDisplay()}」`;
     case 'set_search_query':
       return str('query') ? `搜索任务「${str('query')}」` : '清空搜索筛选';
     case 'set_theme':
@@ -767,6 +789,10 @@ const VALID_ACTION_TYPES = new Set<AiActionType>([
 export interface ParsedAiResponse {
   reply: string;
   actions: AiAction[];
+  finishReason?: string;
+  ignoredToolNames?: string[];
+  hasReasoningOnly?: boolean;
+  reasoningText?: string;
 }
 
 interface RawToolCall {
@@ -778,12 +804,93 @@ interface RawToolCall {
 }
 
 interface RawOpenAiChoiceMessage {
-  content?: string | null;
+  content?: unknown;
+  refusal?: string | null;
+  reasoning_content?: unknown;
+  reasoning?: unknown;
+  thinking?: unknown;
   tool_calls?: RawToolCall[];
 }
 
+function extractTextFromPart(part: unknown): { visible: string; reasoning: string } {
+  if (typeof part === 'string') {
+    return { visible: part, reasoning: '' };
+  }
+  if (!part || typeof part !== 'object') {
+    return { visible: '', reasoning: '' };
+  }
+  const obj = part as Record<string, unknown>;
+  const type = typeof obj.type === 'string' ? obj.type.toLowerCase() : '';
+  const textVal =
+    typeof obj.text === 'string'
+      ? obj.text
+      : obj.text && typeof obj.text === 'object' && typeof (obj.text as { value?: unknown }).value === 'string'
+        ? String((obj.text as { value: string }).value)
+        : typeof obj.content === 'string'
+          ? obj.content
+          : typeof obj.value === 'string'
+            ? obj.value
+            : typeof obj.thinking === 'string'
+              ? obj.thinking
+              : typeof obj.reasoning === 'string'
+                ? obj.reasoning
+                : '';
+
+  if (type === 'thinking' || type === 'reasoning' || type === 'thought') {
+    return { visible: '', reasoning: textVal };
+  }
+  return { visible: textVal, reasoning: '' };
+}
+
 /**
- * Parses an OpenAI Chat Completions response (supporting BOTH native `tool_calls`
+ * Extracts plain text from an OpenAI-compatible `content` field (string, content-part array, or object).
+ */
+export function extractOpenAiTextContent(rawContent: unknown): { visible: string; reasoning: string } {
+  if (typeof rawContent === 'string') {
+    return { visible: rawContent.trim(), reasoning: '' };
+  }
+  if (Array.isArray(rawContent)) {
+    const visibleParts: string[] = [];
+    const reasoningParts: string[] = [];
+    for (const part of rawContent) {
+      const { visible, reasoning } = extractTextFromPart(part);
+      if (visible.trim()) visibleParts.push(visible.trim());
+      if (reasoning.trim()) reasoningParts.push(reasoning.trim());
+    }
+    return {
+      visible: visibleParts.join('\n').trim(),
+      reasoning: reasoningParts.join('\n').trim(),
+    };
+  }
+  if (rawContent && typeof rawContent === 'object') {
+    const { visible, reasoning } = extractTextFromPart(rawContent);
+    return { visible: visible.trim(), reasoning: reasoning.trim() };
+  }
+  return { visible: '', reasoning: '' };
+}
+
+function stripThinkTagsSafely(text: string): { visible: string; strippedThink: string } {
+  const thinkMatches = Array.from(text.matchAll(/<think>([\s\S]*?)<\/think>/gi))
+    .map((m) => (m[1] ?? '').trim())
+    .filter(Boolean);
+  if (thinkMatches.length === 0) {
+    // Handle unclosed <think> when max_tokens truncated inside thinking block
+    const unclosed = /^<think>([\s\S]*)$/i.exec(text.trim());
+    if (unclosed) {
+      return { visible: '', strippedThink: (unclosed[1] ?? '').trim() };
+    }
+    return { visible: text.trim(), strippedThink: '' };
+  }
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return {
+    visible: withoutThink,
+    strippedThink: thinkMatches.join('\n').trim(),
+  };
+}
+
+/**
+ * Parses an OpenAI Chat Completions response (supporting native `tool_calls`,
+ * structured content-part arrays, reasoning models, OpenAI Responses API shapes,
  * and fallback fenced ```json action blocks for local models like Ollama).
  */
 export function parseOpenAiAssistantResponse(
@@ -791,14 +898,95 @@ export function parseOpenAiAssistantResponse(
   lang: 'zh' | 'en' = 'zh',
 ): ParsedAiResponse {
   const root = (rawResponse && typeof rawResponse === 'object' ? rawResponse : {}) as {
-    choices?: Array<{ message?: RawOpenAiChoiceMessage }>;
+    error?: { message?: string } | string;
+    msg?: string;
+    message?: string;
+    code?: number | string;
+    status?: string;
+    output_text?: string;
+    output?: Array<{ type?: string; content?: unknown }>;
+    choices?: Array<{
+      message?: RawOpenAiChoiceMessage;
+      text?: string;
+      finish_reason?: string | null;
+    }>;
   };
-  const message = root.choices?.[0]?.message;
-  let reply = typeof message?.content === 'string' ? message.content.trim() : '';
+
+  // Detect upstream APIs that return HTTP 200 with an embedded error JSON
+  if (root.error && (!Array.isArray(root.choices) || root.choices.length === 0)) {
+    const errMsg =
+      typeof root.error === 'string'
+        ? root.error
+        : typeof root.error?.message === 'string'
+          ? root.error.message
+          : JSON.stringify(root.error).slice(0, 200);
+    throw new Error(errMsg || '大模型接口返回错误');
+  }
+  if (
+    (!Array.isArray(root.choices) || root.choices.length === 0) &&
+    !root.output_text &&
+    !Array.isArray(root.output) &&
+    (root.status === 'error' || (typeof root.code === 'number' && root.code !== 0 && root.code !== 200))
+  ) {
+    throw new Error(root.msg || root.message || `大模型接口返回异常状态 (${String(root.code ?? root.status)})`);
+  }
+
+  const firstChoice = root.choices?.[0];
+  const message = firstChoice?.message;
+  const finishReason =
+    typeof firstChoice?.finish_reason === 'string' ? firstChoice.finish_reason : undefined;
+
+  const contentExtracted = extractOpenAiTextContent(message?.content);
+  let reply = contentExtracted.visible;
+  let reasoningText = contentExtracted.reasoning;
+
+  if (!reply && typeof message?.refusal === 'string' && message.refusal.trim()) {
+    reply = message.refusal.trim();
+  }
+  if (!reply && typeof firstChoice?.text === 'string' && firstChoice.text.trim()) {
+    reply = firstChoice.text.trim();
+  }
+  if (!reply && typeof root.output_text === 'string' && root.output_text.trim()) {
+    reply = root.output_text.trim();
+  }
+  if (!reply && Array.isArray(root.output)) {
+    const outputParts: string[] = [];
+    for (const item of root.output) {
+      const extracted = extractOpenAiTextContent(item?.content);
+      if (extracted.visible) outputParts.push(extracted.visible);
+      if (!reasoningText && extracted.reasoning) reasoningText = extracted.reasoning;
+    }
+    if (outputParts.length > 0) {
+      reply = outputParts.join('\n').trim();
+    }
+  }
+
+  // Capture separate reasoning_content / reasoning / thinking fields (DeepSeek-R1, Qwen3, Gemini 2.5, etc.)
+  for (const field of [message?.reasoning_content, message?.reasoning, message?.thinking]) {
+    const extracted = extractOpenAiTextContent(field);
+    const candidate = extracted.visible || extracted.reasoning;
+    if (candidate) {
+      reasoningText = reasoningText ? `${reasoningText}\n${candidate}` : candidate;
+      break;
+    }
+  }
+
+  if (reply) {
+    const stripped = stripThinkTagsSafely(reply);
+    reply = stripped.visible;
+    if (stripped.strippedThink && !reasoningText) {
+      reasoningText = stripped.strippedThink;
+    }
+  }
+
   const actions: AiAction[] = [];
+  const ignoredToolNames: string[] = [];
 
   const pushAction = (rawType: unknown, rawParams: unknown, idHint?: string) => {
     if (typeof rawType !== 'string' || !VALID_ACTION_TYPES.has(rawType as AiActionType)) {
+      if (typeof rawType === 'string' && rawType.trim()) {
+        ignoredToolNames.push(rawType.trim());
+      }
       return;
     }
     const type = rawType as AiActionType;
@@ -846,13 +1034,14 @@ export function parseOpenAiAssistantResponse(
           actions?: Array<{ type?: string; params?: Record<string, unknown> }>;
         };
         if (Array.isArray(parsed.actions)) {
+          const beforeCount = actions.length;
           for (let i = 0; i < parsed.actions.length; i += 1) {
             const item = parsed.actions[i];
             pushAction(item?.type, item?.params, `json-${i + 1}`);
           }
           if (typeof parsed.reply === 'string' && parsed.reply.trim()) {
             reply = parsed.reply.trim();
-          } else {
+          } else if (actions.length > beforeCount) {
             reply = reply.replace(jsonBlockMatch[0], '').trim();
           }
         }
@@ -869,7 +1058,16 @@ export function parseOpenAiAssistantResponse(
         : `已为你规划 ${actions.length} 项操作。`;
   }
 
-  return { reply, actions };
+  const hasReasoningOnly = !reply && actions.length === 0 && Boolean(reasoningText);
+
+  return {
+    reply,
+    actions,
+    finishReason,
+    ignoredToolNames: ignoredToolNames.length > 0 ? ignoredToolNames : undefined,
+    hasReasoningOnly: hasReasoningOnly || undefined,
+    reasoningText: reasoningText || undefined,
+  };
 }
 
 /**

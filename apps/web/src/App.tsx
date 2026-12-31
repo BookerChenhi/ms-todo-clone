@@ -1103,7 +1103,7 @@ function TodoWorkspace({
     ]);
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '1.3.1',
+      version: '1.3.2',
       groups: groupsData,
       lists: listsData,
       tasks: tasksData,
@@ -1560,9 +1560,58 @@ function TodoWorkspace({
         }
 
         await updateTask(target, patch);
+        const changeNotes: string[] = [];
+        if (patch.dueDate !== undefined) {
+          changeNotes.push(
+            patch.dueDate
+              ? lang === 'en'
+                ? `due ${patch.dueDate}`
+                : `截止 ${patch.dueDate}`
+              : lang === 'en'
+                ? 'cleared due date'
+                : '已清除截止日期',
+          );
+        }
+        if (patch.reminderAt !== undefined) {
+          changeNotes.push(
+            patch.reminderAt
+              ? lang === 'en'
+                ? `remind ${formatReminderLabel(patch.reminderAt)}`
+                : `提醒 ${formatReminderLabel(patch.reminderAt)}`
+              : lang === 'en'
+                ? 'cleared reminder'
+                : '已清除提醒',
+          );
+        }
+        if (patch.isCompleted !== undefined) {
+          changeNotes.push(
+            patch.isCompleted
+              ? lang === 'en'
+                ? 'completed'
+                : '已完成'
+              : lang === 'en'
+                ? 'reopened'
+                : '未完成',
+          );
+        }
+        if (patch.isImportant !== undefined) {
+          changeNotes.push(
+            patch.isImportant
+              ? lang === 'en'
+                ? 'important'
+                : '已星标'
+              : lang === 'en'
+                ? 'unstarred'
+                : '取消星标',
+          );
+        }
+        const detailSuffix = changeNotes.length > 0 ? `（${changeNotes.join(' · ')}）` : '';
         return {
           ok: true,
-          message: lang === 'en' ? `Updated "${target.title}"` : `已更新任务「${target.title}」`,
+          message:
+            lang === 'en'
+              ? `Updated "${target.title}"${changeNotes.length > 0 ? ` (${changeNotes.join(' · ')})` : ''}`
+              : `已更新「${target.title}」${detailSuffix}`,
         };
       }
 
@@ -1947,7 +1996,7 @@ function TodoWorkspace({
   async function handleSendAiMessage(
     rawText: string,
     images: string[],
-    options?: { audio?: AiAudioClip | null; webSearch?: boolean },
+    options?: { audio?: AiAudioClip | null; webSearch?: boolean; preferPlainText?: boolean },
   ) {
     const text = rawText.trim();
     const audio = options?.audio ?? null;
@@ -1994,7 +2043,7 @@ function TodoWorkspace({
         buildAiWorkspaceContext(),
         session.token,
         serverAiDefaults,
-        { audio, webSearch: useWebSearch },
+        { audio, webSearch: useWebSearch, preferPlainText: options?.preferPlainText },
       );
 
       // If recording was transcribed (via Deepgram or /audio/transcriptions), append transcript onto user bubble
@@ -2029,6 +2078,10 @@ function TodoWorkspace({
         }
       }
 
+      if (!parsed.reply.trim() && actionRecords.length === 0) {
+        throw new Error(lang === 'en' ? 'Model returned empty response' : '模型返回了空内容');
+      }
+
       const assistantMsg: AiMessageRecord = {
         id: `msg-${crypto.randomUUID()}`,
         conversationId: convId,
@@ -2048,7 +2101,7 @@ function TodoWorkspace({
     } catch (err) {
       // Automatic Graceful Fallback to local NLP / local briefing when LLM is unconfigured, offline, or errors
       const errReason = err instanceof Error ? err.message : String(err);
-      if (!text || looksLikePureQuestion(text)) {
+      if (options?.preferPlainText || !text || looksLikePureQuestion(text)) {
         const localBriefing = buildLocalDailyBriefing(allTasks, lists, today, lang);
         const audioHint = audio
           ? lang === 'en'
@@ -2191,7 +2244,7 @@ function TodoWorkspace({
       lang === 'en'
         ? 'Give me a concise Today Briefing: highlight overdue tasks, tasks due today, top 3 priorities, and suggest whether any overdue tasks should be rescheduled.'
         : '请给我生成一份简洁的「今日简报」：梳理已过期、今天到期和重要的待办，给出今天建议优先处理的 Top 3，并提示是否有需要批量改期的过期项。';
-    await handleSendAiMessage(prompt, []);
+    await handleSendAiMessage(prompt, [], { preferPlainText: true });
   }
 
   async function handleAiBreakdownSubsteps(task: Task): Promise<string[]> {
@@ -3671,7 +3724,7 @@ function TodoWorkspace({
                     }}
                   >
                     <span style={{ fontSize: 12, color: '#605e5c' }}>
-                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.1'}
+                      {t('settingsCurrentVersion')}v{desktopState?.version || '1.3.2'}
                       {desktopState?.edition === 'local' ? ' (Local Offline)' : ' (Cloud)'}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>

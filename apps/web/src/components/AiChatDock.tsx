@@ -479,6 +479,17 @@ export function AiChatDock({
                         </div>
                       )}
                       {msg.content && <div className="ai-msg-text">{msg.content}</div>}
+                      {!msg.content &&
+                        settledActions.length === 0 &&
+                        pendingActions.length === 0 &&
+                        (!msg.images || msg.images.length === 0) &&
+                        !msg.audio && (
+                          <div className="ai-msg-text" style={{ opacity: 0.65, fontStyle: 'italic' }}>
+                            {lang === 'en'
+                              ? '(Empty reply from an earlier session — please resend)'
+                              : '（该条为旧版空回复，请重新发送即可获取完整回复）'}
+                          </div>
+                        )}
 
                       {msg.webSearchUsed && (
                         <div className="ai-websearch-badge">

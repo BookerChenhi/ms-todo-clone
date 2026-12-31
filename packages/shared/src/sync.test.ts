@@ -22,6 +22,7 @@ import {
   parseOpenAiAssistantResponse,
   sortTasksByDueTime,
   splitTextWithHashtags,
+  summarizeAiActionLabel,
   taskHasHashtag,
   type Task,
 } from './index.js';
@@ -522,5 +523,101 @@ describe('AI full-control assistant engine (v1.3.0)', () => {
     expect(ctx).toContain('上海今日晴 12°C');
     expect(ctx).toContain('https://weather.example.com');
   });
+
+  it('extracts text from structured content arrays, strips <think> blocks, detects reasoning truncation & HTTP-200 errors, and resolves task titles in labels', () => {
+    // 1. Array content parts (e.g. Gemini / OpenRouter / Anthropic-compat gateways)
+    const arrayParsed = parseOpenAiAssistantResponse(
+      {
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content: [
+                { type: 'thinking', thinking: 'Let me summarize tasks...' },
+                { type: 'text', text: '今日简报：1. 完成报告\n2. 联系客户' },
+              ],
+            },
+          },
+        ],
+      },
+      'zh',
+    );
+    expect(arrayParsed.reply).toBe('今日简报：1. 完成报告\n2. 联系客户');
+    expect(arrayParsed.actions).toHaveLength(0);
+
+    // 2. <think>...</think> tag stripping while keeping visible text
+    const thinkParsed = parseOpenAiAssistantResponse(
+      {
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: '<think>分析待办列表</think>\n今天优先做 Top 3 任务。' },
+          },
+        ],
+      },
+      'zh',
+    );
+    expect(thinkParsed.reply).toBe('今天优先做 Top 3 任务。');
+
+    // 3. Reasoning-only response hitting finish_reason=length (prevents silent empty bubble)
+    const truncated = parseOpenAiAssistantResponse(
+      {
+        choices: [
+          {
+            finish_reason: 'length',
+            message: {
+              content: '',
+              reasoning_content: '正在逐条检查所有任务...',
+            },
+          },
+        ],
+      },
+      'zh',
+    );
+    expect(truncated.reply).toBe('');
+    expect(truncated.finishReason).toBe('length');
+    expect(truncated.hasReasoningOnly).toBe(true);
+
+    // 4. Unknown tool call recorded in ignoredToolNames
+    const unknownTool = parseOpenAiAssistantResponse(
+      {
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              content: null,
+              tool_calls: [{ id: 'tc-1', function: { name: 'list_all_tasks', arguments: '{}' } }],
+            },
+          },
+        ],
+      },
+      'zh',
+    );
+    expect(unknownTool.actions).toHaveLength(0);
+    expect(unknownTool.ignoredToolNames).toEqual(['list_all_tasks']);
+
+    // 5. Embedded HTTP-200 error throws clearly instead of producing empty bubble
+    expect(() =>
+      parseOpenAiAssistantResponse({ error: { message: 'quota exceeded' } }, 'zh'),
+    ).toThrow('quota exceeded');
+
+    // 6. Action label resolves taskId to readable title instead of raw UUID
+    expect(
+      summarizeAiActionLabel(
+        'update_task',
+        { taskId: 'task-eec55f8a-ebfb-40c3-aa97-eb04f4a14002' },
+        'zh',
+        {
+          tasks: [
+            {
+              id: 'task-eec55f8a-ebfb-40c3-aa97-eb04f4a14002',
+              title: 'submit final report at friday 2PM',
+            },
+          ],
+        },
+      ),
+    ).toBe('更新任务「submit final report at friday 2PM」');
+  });
 });
+
 

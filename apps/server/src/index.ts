@@ -350,8 +350,10 @@ app.post('/api/ai/chat', requireUserSession, async (c) => {
     model,
     messages: body.messages,
     temperature: typeof body.temperature === 'number' ? body.temperature : 0.25,
-    max_tokens: typeof body.max_tokens === 'number' ? body.max_tokens : 1400,
   };
+  if (typeof body.max_tokens === 'number' && body.max_tokens > 0) {
+    upstreamPayload.max_tokens = body.max_tokens;
+  }
   if (Array.isArray(body.tools) && body.tools.length > 0) {
     upstreamPayload.tools = body.tools;
     upstreamPayload.tool_choice = body.tool_choice ?? 'auto';

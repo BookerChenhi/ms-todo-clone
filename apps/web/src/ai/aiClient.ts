@@ -5,9 +5,11 @@ import {
   buildDeepgramListenUrl,
   buildOpenAiTools,
   buildWebSearchChatExtras,
+  extractOpenAiTextContent,
   formatTavilySearchContext,
   parseDeepgramTranscript,
   parseOpenAiAssistantResponse,
+  summarizeAiActionLabel,
   type AiAudioClip,
   type AiMessageRecord,
   type AiSearchResponse,
@@ -113,8 +115,10 @@ async function postOpenAiChat(
       model,
       messages,
       temperature: options.temperature ?? 0.25,
-      max_tokens: options.maxTokens ?? 1400,
     };
+    if (typeof options.maxTokens === 'number') {
+      bodyObj.max_tokens = options.maxTokens;
+    }
     if (options.tools && options.tools.length > 0) {
       bodyObj.tools = options.tools;
       bodyObj.tool_choice = 'auto';
@@ -170,7 +174,7 @@ async function postOpenAiChat(
           tools: options.tools,
           tool_choice: options.tools && options.tools.length > 0 ? 'auto' : undefined,
           temperature: options.temperature ?? 0.25,
-          max_tokens: options.maxTokens ?? 1400,
+          max_tokens: typeof options.maxTokens === 'number' ? options.maxTokens : undefined,
           enable_search: extras.enable_search,
           web_search_options: extras.web_search_options,
           extraBody: extras.extraBody,
@@ -544,6 +548,7 @@ export async function sendAiWorkspaceMessage(
   options?: {
     audio?: AiAudioClip | null;
     webSearch?: boolean;
+    preferPlainText?: boolean;
   },
 ): Promise<
   ParsedAiResponse & {
@@ -563,6 +568,7 @@ export async function sendAiWorkspaceMessage(
 
   const audioClip = options?.audio ?? null;
   const useWebSearch = options?.webSearch ?? settings.webSearchEnabled;
+  const preferPlainText = Boolean(options?.preferPlainText);
   let effectiveUserText = userText.trim();
   let transcribedText: string | undefined;
   let voiceProviderUsed: 'deepgram' | 'openai_compatible' | undefined;
@@ -627,12 +633,20 @@ export async function sendAiWorkspaceMessage(
     }
   }
 
-  const buildHistoryMessages = (content: string | OpenAiContentPart[]): OpenAiChatMessagePayload[] => {
-    const sysExtra = tavilyGroundingBlock
-      ? tavilyGroundingBlock
-      : useLlmBuiltinSearch
+  const buildHistoryMessages = (
+    content: string | OpenAiContentPart[],
+    extraSystemHint?: string,
+  ): OpenAiChatMessagePayload[] => {
+    const sysExtra = [
+      tavilyGroundingBlock,
+      !tavilyGroundingBlock && useLlmBuiltinSearch
         ? '\n7. Live Web Search is ENABLED for this request: when the user asks for real-time news, weather, schedules, prices, or online info, use web search results to answer accurately and create/update tasks if requested.'
-        : '';
+        : '',
+      extraSystemHint ? `\n${extraSystemHint}` : '',
+    ]
+      .filter(Boolean)
+      .join('');
+
     const msgs: OpenAiChatMessagePayload[] = [
       { role: 'system', content: `${buildAiSystemPrompt(ctx)}${sysExtra}` },
     ];
@@ -642,9 +656,17 @@ export async function sendAiWorkspaceMessage(
         msg.actions && msg.actions.length > 0
           ? `\n[Actions: ${msg.actions.map((a) => `${a.label} (${a.status})`).join('; ')}]`
           : '';
+      const combined = `${msg.content || ''}${actionSummary}`.trim();
+      if (!combined) {
+        // Never poison chat history with "(audio/image message)" for empty assistant bubbles
+        if ((msg.images && msg.images.length > 0) || msg.audio) {
+          msgs.push({ role: msg.role, content: '(audio/image message)' });
+        }
+        continue;
+      }
       msgs.push({
         role: msg.role,
-        content: `${msg.content}${actionSummary}`.trim() || '(audio/image message)',
+        content: combined,
       });
     }
     msgs.push({ role: 'user', content });
@@ -685,17 +707,74 @@ export async function sendAiWorkspaceMessage(
     return parts;
   };
 
-  try {
-    const raw = await postOpenAiChat(settings, buildHistoryMessages(buildUserContent(sendAudioAsMultimodal)), {
-      tools: buildOpenAiTools(),
+  const enrichActionLabels = (parsed: ParsedAiResponse): ParsedAiResponse => {
+    if (parsed.actions.length === 0) return parsed;
+    const lookup = { tasks: ctx.tasks, lists: ctx.lists };
+    return {
+      ...parsed,
+      actions: parsed.actions.map((act) => ({
+        ...act,
+        label: summarizeAiActionLabel(act.type, act.params, ctx.lang, lookup),
+      })),
+    };
+  };
+
+  const executeAndRecover = async (
+    userContent: string | OpenAiContentPart[],
+  ): Promise<ParsedAiResponse> => {
+    const initialTools = preferPlainText ? undefined : buildOpenAiTools();
+    const raw = await postOpenAiChat(settings, buildHistoryMessages(userContent), {
+      tools: initialTools,
       temperature: 0.2,
-      maxTokens: 1600,
       sessionToken,
       serverAiDefault: serverDefaults.aiServerDefault,
       llmBuiltinWebSearch: useLlmBuiltinSearch,
     });
+    const parsed = enrichActionLabels(parseOpenAiAssistantResponse(raw, ctx.lang));
+    if (parsed.reply || parsed.actions.length > 0) {
+      return parsed;
+    }
+
+    // Automatic recovery retry: handles thinking/reasoning models that exhausted output,
+    // relays that misbehave when tools are attached on pure Q&A,
+    // or models that emitted an unrecognized tool call without visible text.
+    const plainHint =
+      ctx.lang === 'en'
+        ? 'IMPORTANT: Reply directly in concise plain text to answer the user. Do not call any tools and do not return empty content.'
+        : '重要：请直接用简洁的纯文本回复用户问题，不要调用工具，也不要输出空内容。';
+    const retryRaw = await postOpenAiChat(settings, buildHistoryMessages(userContent, plainHint), {
+      tools: undefined,
+      temperature: 0.2,
+      sessionToken,
+      serverAiDefault: serverDefaults.aiServerDefault,
+      llmBuiltinWebSearch: useLlmBuiltinSearch,
+    });
+    const retryParsed = enrichActionLabels(parseOpenAiAssistantResponse(retryRaw, ctx.lang));
+    if (retryParsed.reply || retryParsed.actions.length > 0) {
+      return retryParsed;
+    }
+
+    const diagParts: string[] = [];
+    const reason = retryParsed.finishReason || parsed.finishReason;
+    if (reason) diagParts.push(`finish_reason=${reason}`);
+    if (retryParsed.hasReasoningOnly || parsed.hasReasoningOnly) {
+      diagParts.push(ctx.lang === 'en' ? 'reasoning tokens exhausted output' : '思考过程占满输出上限');
+    }
+    if (parsed.ignoredToolNames && parsed.ignoredToolNames.length > 0) {
+      diagParts.push(`unknown_tool=${parsed.ignoredToolNames.join(',')}`);
+    }
+    const diagSuffix = diagParts.length > 0 ? ` (${diagParts.join('; ')})` : '';
+    throw new Error(
+      ctx.lang === 'en'
+        ? `Model returned empty text response${diagSuffix}`
+        : `模型返回了空内容${diagSuffix}`,
+    );
+  };
+
+  try {
+    const parsed = await executeAndRecover(buildUserContent(sendAudioAsMultimodal));
     return {
-      ...parseOpenAiAssistantResponse(raw, ctx.lang),
+      ...parsed,
       transcribedText,
       voiceProviderUsed,
       searchProviderLabel,
@@ -716,16 +795,9 @@ export async function sendAiWorkspaceMessage(
         const mergedText = effectiveUserText
           ? `${effectiveUserText}\n[录音转写]: ${stt.text}`
           : stt.text;
-        const raw = await postOpenAiChat(settings, buildHistoryMessages(buildUserContent(false, mergedText)), {
-          tools: buildOpenAiTools(),
-          temperature: 0.2,
-          maxTokens: 1600,
-          sessionToken,
-          serverAiDefault: serverDefaults.aiServerDefault,
-          llmBuiltinWebSearch: useLlmBuiltinSearch,
-        });
+        const parsed = await executeAndRecover(buildUserContent(false, mergedText));
         return {
-          ...parseOpenAiAssistantResponse(raw, ctx.lang),
+          ...parsed,
           transcribedText: stt.text,
           voiceProviderUsed: stt.provider,
           searchProviderLabel,
@@ -774,15 +846,15 @@ export async function generateSubstepsWithAi(
     ],
     {
       temperature: 0.3,
-      maxTokens: 500,
+      maxTokens: 1600,
       sessionToken,
       serverAiDefault,
     },
   );
 
-  const text =
-    (raw as { choices?: Array<{ message?: { content?: string } }> })?.choices?.[0]?.message
-      ?.content?.trim() ?? '';
+  const rawContent = (raw as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]
+    ?.message?.content;
+  const text = extractOpenAiTextContent(rawContent).visible;
 
   const jsonMatch = text.match(/\[[\s\S]*\]/);
   if (jsonMatch) {
@@ -824,14 +896,13 @@ export async function testAiConnection(
       ],
       {
         temperature: 0,
-        maxTokens: 20,
+        maxTokens: 256,
         sessionToken,
         serverAiDefault,
       },
     );
-    const reply =
-      (raw as { choices?: Array<{ message?: { content?: string } }> })?.choices?.[0]?.message
-        ?.content?.trim() || 'OK';
+    const parsed = parseOpenAiAssistantResponse(raw, 'zh');
+    const reply = parsed.reply || 'OK';
     return {
       ok: true,
       latencyMs: Math.round(performance.now() - start),
@@ -1000,7 +1071,10 @@ export function looksLikePureQuestion(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
   if (/[？?]$/.test(t)) return true;
-  return /^(有什么|有哪些|帮我查|查看|列出|总结|简报|复盘|规划|今天有|这周有|多少个|统计|what|which|show me|list|summarize|brief|plan my)/i.test(
+  if (/(今日简报|待办简报|生成.*简报|daily briefing|today briefing|发纯文字|纯文字就行|纯文字回复|直接回复|为什么|怎么回事)/i.test(t)) {
+    return true;
+  }
+  return /^(有什么|有哪些|帮我查|查看|列出|总结|简报|复盘|规划|今天有|这周有|多少个|统计|请给我|帮我总结|what|which|show me|list|summarize|brief|give me|plan my)/i.test(
     t,
   );
 }

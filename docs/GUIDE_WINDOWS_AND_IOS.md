@@ -4,15 +4,15 @@
 
 ## 一、Windows 桌面客户端（`.exe`，支持桌面贴纸模式）
 
-### 1. 下载与安装（v1.3.1，通用大模型 + 默认 Tavily 联网 + 默认 Deepgram 语音 + 自动更新防超时）
+### 1. 下载与安装（v1.3.2，AI 空回复与思考模型修复 + 默认 Tavily 联网 + 默认 Deepgram 语音 + 自动更新防超时）
 直接从本 GitHub 仓库下载（无需配置开发环境）：
 
 - **方式 A（推荐，GitHub Releases 页面）**：打开仓库右侧 **Releases** 下载最新版本；
 - **方式 B（直接下载仓库内置包）**：
-  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.3.1-x64-Setup.exe`](../releases/windows/ToDo-1.3.1-x64-Setup.exe)
-  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.3.1-Portable-x64.exe`](../releases/windows/ToDo-1.3.1-Portable-x64.exe)
-  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.3.1-x64-Setup.exe`](../releases/windows/ToDo-Local-1.3.1-x64-Setup.exe)
-  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.3.1-Portable-x64.exe`](../releases/windows/ToDo-Local-1.3.1-Portable-x64.exe)
+  - **云同步版 — 标准安装包（推荐）**：[`releases/windows/ToDo-1.3.2-x64-Setup.exe`](../releases/windows/ToDo-1.3.2-x64-Setup.exe)
+  - **云同步版 — 免安装便携版**：[`releases/windows/ToDo-1.3.2-Portable-x64.exe`](../releases/windows/ToDo-1.3.2-Portable-x64.exe)
+  - **纯本地离线版 — 标准安装包（免服务器免登录，全部资源内嵌本地）**：[`releases/windows/ToDo-Local-1.3.2-x64-Setup.exe`](../releases/windows/ToDo-Local-1.3.2-x64-Setup.exe)
+  - **纯本地离线版 — 免安装便携版**：[`releases/windows/ToDo-Local-1.3.2-Portable-x64.exe`](../releases/windows/ToDo-Local-1.3.2-Portable-x64.exe)
   - 校验码见 [`releases/windows/SHA256SUMS.txt`](../releases/windows/SHA256SUMS.txt)。
 
 > **三大独立 AI 入口快速上手**：打开左下角 **「账号与设置 → ✨ AI 大模型助手设置」**：
